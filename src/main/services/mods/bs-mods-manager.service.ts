@@ -15,7 +15,7 @@ import { tryit } from "shared/helpers/error.helpers";
 import crypto from "crypto";
 import { BsmZipExtractor } from "main/models/bsm-zip-extractor.class";
 import { BbmFullMod, BbmModVersion, ExternalMod } from "../../../shared/models/mods/mod.interface";
-import { installBsipa, revertBsipa } from "./bsipa-installer";
+import { findUnknownBsipaPackagePaths, installBsipa, revertBsipa } from "./bsipa-installer";
 import { getModsState } from "shared/helpers/mods-plan.helpers";
 
 export class BsModsManagerService {
@@ -171,6 +171,14 @@ export class BsModsManagerService {
         }
 
         if (hashCount !== mod.version.contentHashes.length) {
+            return false;
+        }
+
+        // A BSIPA package laid out differently from all known ones may need what IPA.exe does differently
+        const unknownPaths = isBSIPA ? findUnknownBsipaPackagePaths(mod.version.contentHashes.map(content => content.path)) : [];
+        if (unknownPaths.length) {
+            log.error(`BSIPA ${mod.version.modVersion} has files the installer doesn't know how to install`, unknownPaths);
+            zip.close();
             return false;
         }
 

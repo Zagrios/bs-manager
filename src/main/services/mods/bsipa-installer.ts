@@ -20,6 +20,29 @@ export enum BsipaInstallErrorCode {
     NOT_A_UNITY_GAME = "BSIPA_NOT_A_UNITY_GAME",
     // IPA/Data or IPA/Libs is missing: the BSIPA package wasn't extracted
     MISSING_PACKAGE = "BSIPA_MISSING_PACKAGE",
+    // The package has files in places this installer doesn't handle (findUnknownBsipaPackagePaths)
+    UNKNOWN_PACKAGE_LAYOUT = "BSIPA_UNKNOWN_PACKAGE_LAYOUT",
+}
+
+/**
+ * Paths in a BSIPA package (as BeatMods lists them, e.g. "IPA/Data/Managed/IPA.Injector.dll") that
+ * IPA.exe might handle differently from this installer. Every package on BeatMods (BSIPA 3.12 to
+ * 4.3) has only files at its root (IPA.exe, ...), files directly in IPA/, and IPA/Data and IPA/Libs.
+ * Anything else in IPA/ means BSIPA changed its installer, and IPA/Data/Plugins (native plugins) is
+ * rearranged by BSIPA 3.x's installer: installing such a package here could leave it incomplete.
+ */
+export function findUnknownBsipaPackagePaths(packagePaths: string[]): string[] {
+    return packagePaths.filter(packagePath => {
+        const parts = packagePath.split(/[\\/]/).filter(Boolean);
+        if (parts[0] !== "IPA" || parts.length <= 2) {
+            // Files at the package's root are only extracted, IPA.exe doesn't touch them; files directly in IPA/ are copied to the game folder
+            return false;
+        }
+        if (parts[1] === "Data") {
+            return parts[2] === "Plugins";
+        }
+        return parts[1] !== "Libs";
+    });
 }
 
 const MANIFEST_FILE = "$manifest$.txt";
@@ -154,7 +177,7 @@ class BackupUnit {
 
         const write = this.writes.then(async () => {
             if (await fs.pathExists(file)) {
-                await fs.copy(file, path.join(this.dir, relative), { preserveTimestamps: true });
+                await copyFile(file, path.join(this.dir, relative));
             } else {
                 await fs.ensureDir(path.dirname(path.join(this.dir, relative)));
             }
@@ -173,7 +196,7 @@ class BackupUnit {
     public async restore(root: string): Promise<void> {
         const touched: string[] = [];
         // Each entry is a different file, so they can be restored in parallel
-        await Promise.all(this.files.map(async entry => {
+        await settleAll(this.files.map(async entry => {
             const target = resolveInRoot(root, entry);
             const backup = resolveInRoot(this.dir, entry);
             if (!target || !backup) {
@@ -182,7 +205,7 @@ class BackupUnit {
             }
             const saved = await fs.stat(backup).catch((): undefined => undefined);
             if (saved?.isFile() && saved.size > 0) {
-                await fs.copy(backup, target, { preserveTimestamps: true, overwrite: true });
+                await copyFile(backup, target);
             } else {
                 await fs.remove(target);
             }
@@ -191,6 +214,29 @@ class BackupUnit {
         await fs.remove(this.dir);
         await removeEmptyParents(root, touched);
     }
+}
+
+/**
+ * Waits for all the tasks, then fails with the first error if any did. Unlike Promise.all, nothing is
+ * still copying when the install reports a failure (and the user may retry).
+ */
+async function settleAll(tasks: Promise<unknown>[]): Promise<void> {
+    const results = await Promise.allSettled(tasks);
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (failed) {
+        throw failed.reason;
+    }
+}
+
+/**
+ * Copies a file, keeping its timestamps as .NET's FileInfo.CopyTo does (IPA.exe compares them on a
+ * later install). On a drive that can't set them, the copy still counts, with a warning.
+ */
+async function copyFile(from: string, to: string): Promise<void> {
+    await fs.ensureDir(path.dirname(to));
+    await fs.copyFile(from, to);
+    const { atime, mtime } = await fs.stat(from);
+    await fs.utimes(to, atime, mtime).catch(error => log.warn("Could not keep the timestamps of", to, error?.message));
 }
 
 async function listFiles(dir: string): Promise<string[]> {
@@ -253,7 +299,7 @@ async function latestBackup(backups: string): Promise<BackupUnit | undefined> {
  */
 async function copyAll(source: string, target: string, aggressive: boolean, backup: BackupUnit, root: string, recurse = true): Promise<void> {
     const entries = await fs.readdir(source, { withFileTypes: true });
-    await Promise.all(entries.map(async entry => {
+    await settleAll(entries.map(async entry => {
         const from = path.join(source, entry.name);
         const to = path.join(target, entry.name);
         if (entry.isDirectory()) {
@@ -270,7 +316,7 @@ async function copyAll(source: string, target: string, aggressive: boolean, back
         }
         // The backup has the file's current content before it's overwritten
         await backup.add(root, to);
-        return fs.copy(from, to, { preserveTimestamps: true, overwrite: true });
+        return copyFile(from, to);
     }));
 }
 

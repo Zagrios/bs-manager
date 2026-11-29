@@ -1,7 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import fs from "fs-extra";
-import { backupName, BsipaInstallErrorCode, installBsipa, readFileVersion, revertBsipa } from "main/services/mods/bsipa-installer";
+import log from "electron-log";
+import { backupName, BsipaInstallErrorCode, findUnknownBsipaPackagePaths, installBsipa, readFileVersion, revertBsipa } from "main/services/mods/bsipa-installer";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
@@ -110,6 +111,48 @@ describe("BSIPA installer", () => {
         for (const [i, name] of names.entries()) {
             expect(await exists(`Libs/${name}`)).toBe(i % 2 === 0);
         }
+    });
+
+    it("still installs on a drive that can't set timestamps, with a warning", async () => {
+        await extractPackage();
+        const utimes = jest.spyOn(fs, "utimes").mockRejectedValue(Object.assign(new Error("not permitted"), { code: "EPERM" }) as never);
+        try {
+            await installBsipa(game, { now: T0 });
+        } finally {
+            utimes.mockRestore();
+        }
+        expect(await read("winhttp.dll")).toBe("doorstop new");
+        expect(await read("Libs/0Harmony.dll")).toBe("harmony new");
+        expect(log.warn).toHaveBeenCalledWith("Could not keep the timestamps of", expect.any(String), "not permitted");
+    });
+
+    it("reports a failed copy only once every other copy is done", async () => {
+        await extractPackage();
+        const names = Array.from({ length: 30 }, (_, i) => `Lib${i}.dll`);
+        await Promise.all(names.map(name => write(`IPA/Libs/${name}`, `bsipa ${name}`)));
+
+        // Copying Deep.dll fails at once, every other copy takes a while
+        const realCopyFile = fs.copyFile.bind(fs) as (from: string, to: string) => Promise<void>;
+        const copyFile = jest.spyOn(fs, "copyFile").mockImplementation((async (from: string, to: string) => {
+            if (to.endsWith("Deep.dll")) {
+                throw Object.assign(new Error("access denied"), { code: "EACCES" });
+            }
+            await new Promise(resolve => { setTimeout(resolve, 20); });
+            return realCopyFile(from, to);
+        }) as never);
+        try {
+            await expect(installBsipa(game, { now: T0 })).rejects.toMatchObject({ code: "EACCES" });
+            // Checked right away: nothing is still being copied, every other file is in place
+            const copied = await Promise.all(names.map(name => read(`Libs/${name}`).catch((): undefined => undefined)));
+            expect(copied).toEqual(names.map(name => `bsipa ${name}`));
+        } finally {
+            copyFile.mockRestore();
+        }
+
+        // and recorded in the backup, so the half-done install can be reverted
+        await expect(revertBsipa(game)).resolves.toBe(true);
+        expect(await exists("Libs/Lib0.dll")).toBe(false);
+        expect(await read("Libs/0Harmony.dll")).toBe("user harmony");
     });
 
     it("keeps the package's timestamps, as IPA.exe's copy does", async () => {
@@ -246,5 +289,26 @@ describe("backupName", () => {
         expect(backupName(new Date(2026, 0, 2, 0, 3, 4))).toBe("2026-01-02_12-03-04");
         expect(backupName(new Date(2026, 11, 31, 23, 59, 59))).toBe("2026-12-31_11-59-59");
         expect(backupName(new Date(2026, 5, 6, 9, 10, 11))).toBe("2026-06-06_9-10-11");
+    });
+});
+
+describe("findUnknownBsipaPackagePaths", () => {
+    it("accepts the layout of every BSIPA package on BeatMods", () => {
+        // BSIPA 4.3.7 and 3.13.4, abridged
+        expect(findUnknownBsipaPackagePaths([
+            "IPA.exe", "IPA.exe.config", "IPA.runtimeconfig.json", "IPA/winhttp.dll",
+            "IPA/Data/Managed/IPA.Injector.dll", "IPA/Data/Managed/IPA.Loader.dll", "IPA/Libs/0Harmony.dll", "IPA/Libs/MonoMod.Core.dll",
+        ])).toEqual([]);
+        expect(findUnknownBsipaPackagePaths(["IPA.exe", "IPA/winhttp.dll", "IPA/Data/Managed/IPA.Loader.dll", "IPA/Libs/Ionic.Zip.1.9.1.8.dll"])).toEqual([]);
+    });
+
+    it("flags new folders in IPA/ and native plugins, which IPA.exe may handle differently", () => {
+        expect(findUnknownBsipaPackagePaths([
+            "IPA/winhttp.dll",
+            "IPA/Config/doorstop.ini",
+            "IPA/Data/Plugins/x86_64/native.dll",
+            "IPA/Libs/Sub/ok.dll",
+            "IPA\\Tools\\tool.exe",
+        ])).toEqual(["IPA/Config/doorstop.ini", "IPA/Data/Plugins/x86_64/native.dll", "IPA\\Tools\\tool.exe"]);
     });
 });
