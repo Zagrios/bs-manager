@@ -1,0 +1,129 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
+
+/**
+ * runtime.json, written by externals/bs-arm64/build.sh (step_package) next to the DLLs of a
+ * runtime release: the pinned versions BSManager needs to install those DLLs. It replaces
+ * bs-arm64's versions.env (pins.py).
+ */
+export type RuntimeManifest = {
+    format: 1;
+    /** Release version, e.g. "0.5.0" */
+    version: string;
+    /** Proton version the DLLs were built against, e.g. "proton-11.0-3" */
+    protonTag: string;
+    /** Proton versions the DLLs were tested with (includes protonTag); install accepts only these */
+    protonVersions: string[];
+    unity: {
+        /** Unity engine of the ARM64 player, e.g. "6000.0.40f1"; also the install guard */
+        version: string;
+        changeset: string;
+        /** com.unity.xr.openxr package version, e.g. "1.14.3" */
+        openxrVersion: string;
+    };
+    monomodCore: {
+        version: string;
+        /** Regular expression (Python syntax, also valid in JS) matching the MonoMod.Core.dll builds we replace */
+        replaces: string;
+    };
+    bsVersions: string[];
+    bsipaVersions: string[];
+    dlls: string[];
+};
+
+export const RUNTIME_MANIFEST_FILE = "runtime.json";
+export const RUNTIME_MANIFEST_FORMAT = 1;
+
+/** The DLLs install puts in every instance or prefix; every release has them. */
+export const REQUIRED_DLLS = [
+    "lsteamclient_a64.dll", "wineopenxr_a64.dll", "steam_api64.dll", "openxr_loader.dll",
+    "dxgi.dll", "d3d11.dll", "MonoPosixHelper.dll", "LIV_Bridge.dll",
+    "ucrtbs64.dll", "vcruntime140.dll", "msvcp140.dll",
+] as const;
+
+function isString(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0;
+}
+
+function isStringArray(value: unknown): value is string[] {
+    return Array.isArray(value) && value.every(isString);
+}
+
+/** The manifest, checked; throws a plain Error naming the first bad field. */
+export function parseRuntimeManifest(json: unknown): RuntimeManifest {
+    const m = json as RuntimeManifest;
+    const bad = (field: string) => new Error(`runtime.json: missing or invalid "${field}"`);
+    if (!m || typeof m !== "object") { throw new Error("runtime.json: not an object"); }
+    if (m.format !== RUNTIME_MANIFEST_FORMAT) {
+        throw new Error(`runtime.json: format ${String(m.format)} is not supported (expected ${RUNTIME_MANIFEST_FORMAT})`);
+    }
+    if (!isString(m.version)) { throw bad("version"); }
+    if (!isString(m.protonTag)) { throw bad("protonTag"); }
+    if (!isStringArray(m.protonVersions) || m.protonVersions.length === 0) { throw bad("protonVersions"); }
+    if (!m.unity || !isString(m.unity.version)) { throw bad("unity.version"); }
+    if (!isString(m.unity.changeset)) { throw bad("unity.changeset"); }
+    if (!isString(m.unity.openxrVersion)) { throw bad("unity.openxrVersion"); }
+    if (!m.monomodCore || !isString(m.monomodCore.version)) { throw bad("monomodCore.version"); }
+    if (!isString(m.monomodCore.replaces)) { throw bad("monomodCore.replaces"); }
+    try {
+        RegExp(m.monomodCore.replaces);
+    } catch {
+        throw bad("monomodCore.replaces");
+    }
+    if (!isStringArray(m.bsVersions)) { throw bad("bsVersions"); }
+    if (!isStringArray(m.bsipaVersions)) { throw bad("bsipaVersions"); }
+    if (!isStringArray(m.dlls)) { throw bad("dlls"); }
+    return m;
+}
+
+/** runtime.json of an unpacked runtime release. */
+export async function readRuntimeManifest(runtimeDir: string): Promise<RuntimeManifest> {
+    const file = path.join(runtimeDir, RUNTIME_MANIFEST_FILE);
+    try {
+        return parseRuntimeManifest(JSON.parse(await readFile(file, "utf8")));
+    } catch (error) {
+        throw new BsArm64Error(BsArm64ErrorCode.ARTIFACT_MISSING, `${file}: ${(error as Error).message}`, { cause: error });
+    }
+}
+
+/** Proton's build "proton-11.0-3-arm64" belongs to the tag "proton-11.0-3". */
+export function isProtonTested(protonBuild: string, protonVersions: readonly string[]): boolean {
+    return protonVersions.some(tag => protonBuild === tag || protonBuild.startsWith(`${tag}-`));
+}
+
+function sha256File(file: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const hash = createHash("sha256");
+        createReadStream(file)
+            .on("data", chunk => hash.update(chunk))
+            .on("error", reject)
+            .on("end", () => resolve(hash.digest("hex")));
+    });
+}
+
+/**
+ * Checks every file listed in the release's SHA256SUMS (sha256sum format, written by build.sh).
+ * Returns the relative paths that are missing or differ; empty when the runtime is intact.
+ */
+export async function verifyRuntimeChecksums(runtimeDir: string): Promise<string[]> {
+    const sums = await readFile(path.join(runtimeDir, "SHA256SUMS"), "utf8");
+    const bad: string[] = [];
+    for (const line of sums.split("\n")) {
+        const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim());
+        if (!match) { continue; }
+        const [, expected, rel] = match;
+        const file = path.resolve(runtimeDir, rel);
+        if (!file.startsWith(path.resolve(runtimeDir) + path.sep)) {
+            bad.push(rel);
+            continue;
+        }
+        const actual = await sha256File(file).catch((): string => null);
+        if (actual !== expected) {
+            bad.push(rel);
+        }
+    }
+    return bad;
+}
