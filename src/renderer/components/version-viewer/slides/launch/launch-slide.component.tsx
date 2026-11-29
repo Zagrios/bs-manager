@@ -256,6 +256,17 @@ export function LaunchSlide({ version }: Props) {
                 onChange: (checked) => toggleActiveLaunchMod(checked, LaunchMods.FOVEATED_RENDERING),
                 onPinChange: (pinned) => togglePinnedLaunchMod(pinned, LaunchMods.FOVEATED_RENDERING),
             },
+            {
+                id: LaunchMods.FRAME_PERFORMANCE_SETTINGS,
+                label: t("pages.version-viewer.launch-mods.frame-performance-settings"),
+                description: t("pages.version-viewer.launch-mods.frame-performance-settings-description"),
+                active: activeLaunchMods.includes(LaunchMods.FRAME_PERFORMANCE_SETTINGS),
+                pinned: pinnedLaunchMods.includes(LaunchMods.FRAME_PERFORMANCE_SETTINGS),
+                // Steam Frame only: the settings it changes cost the most performance there
+                visible: isLinuxArm64(),
+                onChange: (checked) => toggleActiveLaunchMod(checked, LaunchMods.FRAME_PERFORMANCE_SETTINGS),
+                onPinChange: (pinned) => togglePinnedLaunchMod(pinned, LaunchMods.FRAME_PERFORMANCE_SETTINGS),
+            },
             ...customOptions,
         ]
     }, [activeLaunchMods, pinnedLaunchMods, customLaunchOptions, version]);

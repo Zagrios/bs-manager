@@ -29,6 +29,8 @@ export enum BSLaunchEvent{
     BS_LAUNCHING = "BS_LAUNCHING",
     // Installing, repairing or updating the native ARM64 build before the launch
     BS_ARM64_PREPARING = "BS_ARM64_PREPARING",
+    // Progress of that install, data: { step: BsArm64InstallStep, percent: number }; not a notification
+    BS_ARM64_PROGRESS = "BS_ARM64_PROGRESS",
 }
 
 export enum BSLaunchWarning{

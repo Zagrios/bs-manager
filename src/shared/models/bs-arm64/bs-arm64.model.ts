@@ -75,11 +75,15 @@ export interface BsArm64Status {
     installedRelease?: string;
 }
 
+/** What the install is doing, for a progress label: the runtime and the Unity parts it downloads or unpacks. */
+export type BsArm64InstallStep = "runtime-download" | "unity-download" | "unity-extract" | "openxr-download";
+
 export interface BsArm64Progress {
     // Log line of the download or install, for the details view
     log?: string;
-    // Download progress, 0-100
+    // Progress of the current step, 0-100
     percent?: number;
+    step?: BsArm64InstallStep;
 }
 
 export enum BsArm64Error {

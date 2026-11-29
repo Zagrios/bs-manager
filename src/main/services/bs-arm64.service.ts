@@ -42,6 +42,8 @@ import {
 } from "./bs-arm64";
 import { bsArm64HostAccess, spawnCommandRunner } from "./bs-arm64/command-runner";
 import { requestServiceDownloader } from "./bs-arm64/bs-arm64-download";
+import { setFramePerformanceSettings } from "./bs-arm64/frame-performance-settings";
+import { StaticConfigurationService } from "./static-configuration.service";
 import { extractTgz } from "./bs-arm64/tgz";
 import { BSLocalVersionService } from "./bs-local-version.service";
 import { InstallationLocationService } from "./installation-location.service";
@@ -193,6 +195,9 @@ export function pickArm64ProtonFolder(candidates: { folder: string; build?: stri
  * Proton build is downloaded from BSManager's releases, checked against its pinned SHA-256,
  * unpacked into BSManager's cache and checked against its SHA256SUMS; nothing from it is run.
  */
+// Static config key: BSManager turned off the two Frame performance settings
+const FRAME_SETTINGS_APPLIED_KEY = "bs-arm64-frame-settings-applied";
+
 export class BsArm64Service {
     private static instance: BsArm64Service;
 
@@ -208,6 +213,7 @@ export class BsArm64Service {
     private readonly installLocation = InstallationLocationService.getInstance();
     private readonly request = RequestService.getInstance();
     private readonly utils = UtilsService.getInstance();
+    private readonly staticConfig = StaticConfigurationService.getInstance();
     private readonly env: NodeJS.ProcessEnv = process.env;
     private readonly flatpak = IS_FLATPAK;
     // In the Flatpak: the host, where Proton runs (processes, Steam's files); else this machine
@@ -381,6 +387,10 @@ export class BsArm64Service {
         if (!this.isLinuxArm64()) {
             return undefined;
         }
+        // For the native and the x64 build alike: both read the game's settings from the prefix
+        await this.applyFramePerformanceSettings(launchMods.includes(LaunchMods.FRAME_PERFORMANCE_SETTINGS))
+            .catch(error => log.warn("Could not set the Steam Frame performance settings", error));
+
         if (!(await this.wantsNative(versionPath))) {
             await this.restoreX64(version, versionPath);
             return undefined;
@@ -398,7 +408,12 @@ export class BsArm64Service {
         if (!(await this.isUpToDate(versionPath, match))) {
             onEvent({ type: BSLaunchEvent.BS_ARM64_PREPARING });
             try {
-                await lastValueFrom(this.install(version), { defaultValue: undefined });
+                // Downloads can take a while on the first launch: report their progress
+                await lastValueFrom(this.install(version).pipe(tap(p => {
+                    if (p.step && p.percent !== undefined) {
+                        onEvent({ type: BSLaunchEvent.BS_ARM64_PROGRESS, data: { step: p.step, percent: p.percent } });
+                    }
+                })), { defaultValue: undefined });
             } catch (error) {
                 log.error("Could not install the native ARM64 build, launching the x64 build", error);
                 await this.fallBackToX64(version, versionPath, (error as CustomError)?.data ?? (error as Error)?.message, onEvent);
@@ -412,6 +427,26 @@ export class BsArm64Service {
             log.error("Could not plan the native ARM64 launch, launching the x64 build", error);
             await this.fallBackToX64(version, versionPath, toBsArm64CustomError(error).data ?? (error as Error)?.message, onEvent);
             return undefined;
+        }
+    }
+
+    /**
+     * FRAME_PERFORMANCE_SETTINGS launch mod: turns off Adaptive SFX and Screen Distortion in the
+     * game's settings before each launch. After the launch mod is turned off, puts them back to the
+     * game's defaults once; settings BSManager never changed are left alone.
+     */
+    private async applyFramePerformanceSettings(enabled: boolean): Promise<void> {
+        const applied = this.staticConfig.has(FRAME_SETTINGS_APPLIED_KEY) && this.staticConfig.get(FRAME_SETTINGS_APPLIED_KEY) === true;
+        if (!enabled && !applied) {
+            return;
+        }
+        const { compatDataPath } = await this.environment();
+        const result = await setFramePerformanceSettings(compatDataPath, enabled);
+        log.info(enabled ? "Turned off Adaptive SFX and Screen Distortion" : "Put Adaptive SFX and Screen Distortion back to the game's defaults", result);
+        if (enabled) {
+            await this.staticConfig.set(FRAME_SETTINGS_APPLIED_KEY, true);
+        } else {
+            this.staticConfig.delete(FRAME_SETTINGS_APPLIED_KEY);
         }
     }
 
@@ -542,7 +577,7 @@ export class BsArm64Service {
             const key = `${step}:${percent}`;
             if (key !== last) {
                 last = key;
-                progress({ percent });
+                progress({ step, percent });
             }
         };
     }
@@ -654,7 +689,7 @@ export class BsArm64Service {
         try {
             this.log(progress, `Downloading ${url}`);
             await lastValueFrom(this.request.downloadFile(url, tarball).pipe(
-                tap(p => p.total && progress({ percent: Math.round((p.current / p.total) * 100) }))
+                tap(p => p.total && progress({ step: "runtime-download", percent: Math.round((p.current / p.total) * 100) }))
             )).catch(error => {
                 throw new CustomError(`Downloading ${url} failed: ${(error as Error)?.message ?? error}`,
                     BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.DOWNLOAD_FAILED);

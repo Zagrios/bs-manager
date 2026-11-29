@@ -32,4 +32,5 @@ export * from "./bs-arm64-prefix";
 export * from "./proton-build";
 export * from "./bs-arm64-steam";
 export * from "./bs-arm64-launch";
+export * from "./frame-performance-settings";
 export * from "./host-access";

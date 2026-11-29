@@ -17,6 +17,7 @@ import { localHostAccess } from "main/services/bs-arm64/host-access";
 import { NativeLaunchPlan } from "main/services/bs-arm64/bs-arm64-launch";
 import { spawnCommandRunner } from "main/services/bs-arm64/command-runner";
 import { SteamService } from "main/services/steam.service";
+import { StaticConfigurationService } from "main/services/static-configuration.service";
 import { BsModsManagerService } from "main/services/mods/bs-mods-manager.service";
 import { lastValueFrom, Observable } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
@@ -46,6 +47,18 @@ jest.mock("main/services/request.service", () => ({ RequestService: { getInstanc
 jest.mock("main/services/steam.service", () => ({ SteamService: { getInstance: jest.fn() } }));
 jest.mock("main/services/utils.service", () => ({ UtilsService: { getInstance: jest.fn() } }));
 jest.mock("main/services/mods/bs-mods-manager.service", () => ({ BsModsManagerService: { getInstance: jest.fn() } }));
+// An in-memory static config (BSManager's electron-store)
+jest.mock("main/services/static-configuration.service", () => {
+    const store = new Map<string, unknown>();
+    const config = {
+        store,
+        has: (key: string) => store.has(key),
+        get: (key: string) => store.get(key),
+        set: async (key: string, value: unknown) => { store.set(key, value); },
+        delete: (key: string) => { store.delete(key); },
+    };
+    return { StaticConfigurationService: { getInstance: () => config } };
+});
 
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
@@ -459,10 +472,39 @@ describe("install / uninstall", () => {
         const prepare = (launchMods: string[] = [], events: BSLaunchEventData[] = []) =>
             service.prepareLaunch(VERSION, device.instance, launchMods as never, e => events.push(e));
 
+        it("turns off Adaptive SFX and Screen Distortion with the launch option, and puts them back once it's off", async () => {
+            const dir = path.join(device.prefix, "pfx/drive_c/users/steamuser/AppData/LocalLow/Hyperbolic Magnetism/Beat Saber");
+            const playerData = () => fs.readJson(path.join(dir, "PlayerData.dat")).then(d => d.localPlayers[0].playerSpecificSettings.adaptiveSfx);
+            const screenDistortion = () => fs.readFile(path.join(dir, "settings.ini"), "utf8").then(s => /quality\.screen_displacement_fx=(\w+)/.exec(s)?.[1]);
+            const { store } = StaticConfigurationService.getInstance() as unknown as { store: Map<string, unknown> };
+            store.clear();
+            await fs.outputJson(path.join(dir, "PlayerData.dat"), { localPlayers: [{ playerSpecificSettings: { adaptiveSfx: true, sfxVolume: 0.7 } }] });
+            await fs.outputFile(path.join(dir, "settings.ini"), "# BeatSaber.Settings (local only)\r\nquality.screen_displacement_fx=true\r\nquality.smoke_graphics=true\r\n");
+
+            await prepare(["frame_performance_settings"]);
+            expect(await playerData()).toBe(false);
+            expect(await screenDistortion()).toBe("false");
+            expect(store.get("bs-arm64-frame-settings-applied")).toBe(true);
+
+            // Option off: back to the game's defaults, once
+            await prepare([]);
+            expect(await playerData()).toBe(true);
+            expect(await screenDistortion()).toBe("true");
+            expect(store.has("bs-arm64-frame-settings-applied")).toBe(false);
+
+            // Settings BSManager didn't change are left alone
+            await fs.outputFile(path.join(dir, "settings.ini"), "quality.screen_displacement_fx=false\r\n");
+            await prepare([]);
+            expect(await screenDistortion()).toBe("false");
+        });
+
         it("installs on the first launch and starts the game under Steam's reaper", async () => {
             const events: BSLaunchEventData[] = [];
             const plan = await prepare([], events);
-            expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
+            // "Preparing", then the progress of each download (for the progress bar)
+            expect(events[0]).toEqual({ type: BSLaunchEvent.BS_ARM64_PREPARING });
+            expect(events.slice(1).every(e => e.type === BSLaunchEvent.BS_ARM64_PROGRESS)).toBe(true);
+            expect(events.slice(1).map(e => e.data)).toContainEqual({ step: "runtime-download", percent: 100 });
             expect(plan.wrapper).toEqual([path.join(device.steam, "steamrtarm64/reaper"), "SteamLaunch", "AppId=620980", "--"]);
             expect(plan.command).toEqual([path.join(device.proton, "proton"), "run", device.inInstance("Beat Saber.exe")]);
             expect(plan.env).toMatchObject({

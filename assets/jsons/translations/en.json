@@ -103,7 +103,7 @@
                 "hide-details": "Hide details",
                 "tips": {
                     "title": "Tips for the Steam Frame:",
-                    "text": "turn off Adaptive SFX (Solo → song selection → Player Settings) and Screen Distortion (graphics settings). Both cost a lot of performance on the Frame.",
+                    "text": "the launch option \"Steam Frame performance settings\" (Advanced launch) turns off Adaptive SFX and Screen Distortion, which cost a lot of performance on the Frame.",
                     "dismiss": "Got it"
                 }
             },
@@ -127,7 +127,9 @@
                 "parallel-views": "Parallel Views",
                 "parallel-views-description": "For Monado, sets OXR_PARALLEL_VIEWS to 1. It can fix rendering issues, but might cut off parts of your field of view (FOV).",
                 "foveated-rendering": "Foveated rendering",
-                "foveated-rendering-description": "Steam Frame only. Renders the area you look at in full detail and the edges at lower resolution, which saves GPU time and battery. Native ARM64 versions also follow Steam's Foveated Rendering switch (Properties → Performance)."
+                "foveated-rendering-description": "Steam Frame only. Renders the area you look at in full detail and the edges at lower resolution, which saves GPU time and battery. Native ARM64 versions also follow Steam's Foveated Rendering switch (Properties → Performance).",
+                "frame-performance-settings": "Steam Frame performance settings",
+                "frame-performance-settings-description": "Turns off Adaptive SFX and Screen Distortion before each launch: the two game settings that cost the most performance on the Steam Frame. Turning this option off puts both back to the game's defaults."
             },
             "maps": {
                 "search-bar": {
@@ -652,6 +654,12 @@
                     "UNABLE_TO_LAUNCH_STEAM": "Steam could not be started automatically.",
                     "BS_ARM64_FALLBACK": "The native ARM64 build isn't available right now (for example after a Proton update), so Beat Saber runs through emulation this time. BSManager switches back to native once it can."
                 }
+            },
+            "arm64-steps": {
+                "runtime-download": "Downloading the native ARM64 runtime",
+                "unity-download": "Downloading Unity's ARM64 player",
+                "unity-extract": "Unpacking Unity's ARM64 player",
+                "openxr-download": "Downloading Unity's OpenXR plugin"
             }
         },
         "steam": {
