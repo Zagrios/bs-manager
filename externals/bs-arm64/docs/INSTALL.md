@@ -3,18 +3,53 @@
 BSManager installs a runtime release (the tarball `build.sh package` makes, unpacked) into a Beat
 Saber instance and starts the game natively. The code is in
 [`src/main/services/bs-arm64`](../../../src/main/services/bs-arm64), a TypeScript port of bs-arm64's
-Python installer (`install/bs_arm64` up to bs-arm64 0.4.1). Nothing from the release runs on the host.
+Python installer (`install/bs_arm64` up to bs-arm64 0.4.1), driven by
+[`bs-arm64.service.ts`](../../../src/main/services/bs-arm64.service.ts). Nothing from the release runs
+on the host.
 
 | Module | Does |
 |---|---|
 | [`runtime-manifest.ts`](../../../src/main/services/bs-arm64/runtime-manifest.ts) | reads `runtime.json`, checks `SHA256SUMS` |
 | [`unity-fetch.ts`](../../../src/main/services/bs-arm64/unity-fetch.ts) | downloads Unity's ARM64 player and OpenXR plugin into the cache |
-| [`unity-pkg.ts`](../../../src/main/services/bs-arm64/unity-pkg.ts), [`tgz.ts`](../../../src/main/services/bs-arm64/tgz.ts) | read the files we need out of Unity's `.pkg` (xar + gzip + cpio) and `.tgz` |
+| [`unity-pkg.ts`](../../../src/main/services/bs-arm64/unity-pkg.ts), [`tgz.ts`](../../../src/main/services/bs-arm64/tgz.ts) | read the files we need out of Unity's `.pkg` (xar + gzip + cpio) and `.tgz`; unpack a runtime release |
 | [`openxr-patch.ts`](../../../src/main/services/bs-arm64/openxr-patch.ts) | makes the UWP `UnityOpenXR.dll` load in a desktop process |
 | [`bs-arm64-install.ts`](../../../src/main/services/bs-arm64/bs-arm64-install.ts) | install, uninstall, status |
 | [`bs-arm64-instance.ts`](../../../src/main/services/bs-arm64/bs-arm64-instance.ts) | an instance's versions, backups and install record |
 | [`bs-arm64-prefix.ts`](../../../src/main/services/bs-arm64/bs-arm64-prefix.ts) | `C:\bs-arm64` and the registry value in the prefix, programs running in it |
 | [`bs-arm64-launch.ts`](../../../src/main/services/bs-arm64/bs-arm64-launch.ts), [`bs-arm64-steam.ts`](../../../src/main/services/bs-arm64/bs-arm64-steam.ts) | the command line and environment of a native launch |
+| [`host-access.ts`](../../../src/main/services/bs-arm64/host-access.ts), [`command-runner.ts`](../../../src/main/services/bs-arm64/command-runner.ts) | run Proton's `wine`, see processes and Steam's files where Proton runs: this machine, or the Flatpak's host |
+
+## Getting a release
+
+[`BsArm64Service`](../../../src/main/services/bs-arm64.service.ts) takes the newest release in the
+catalog ([`assets/jsons/bs-arm64-releases.json`](../../../assets/jsons/bs-arm64-releases.json), read
+from `master` with the bundled copy as fallback) that lists the selected Proton build, and:
+
+1. downloads `https://github.com/Zagrios/bs-manager/releases/download/<tag>/<artifact>` into
+   `<BSManager cache>/bs-arm64/`;
+2. checks its SHA-256 against the catalog's, before anything is unpacked;
+3. unpacks it in TypeScript into a staging folder. Only regular files and directories are accepted:
+   absolute paths, `..`, links, special files or a file listed twice fail the whole release, and
+   the tarball must hold exactly one folder named like it (`bs-arm64-<version>-<PROTON_TAG>/`);
+4. checks the unpacked files against the release's `SHA256SUMS`, and that `runtime.json` is the
+   catalog's version, then moves the folder to `<BSManager cache>/bs-arm64/bs-arm64-<version>-<PROTON_TAG>/`.
+
+A later install uses that folder again if it still matches its `SHA256SUMS`, else downloads the
+release again. Catalog entries are validated strictly: the tag must be `bs-arm64-v<version>`, the
+artifact `bs-arm64-<version>-*.tar.gz`. For testing a release before it is in the catalog, see
+[BUILD.md](BUILD.md#testing-a-release-before-it-is-in-the-catalog).
+
+BSManager installs (always with the mod fixes, which apply only if BSIPA is there):
+
+- when the user switches "Native ARM64" on in the Launch tab, or on the first launch of a supported
+  version (native is the default; the user's choice is kept in `<instance>/.bsm-arm64.json`);
+- before a launch, when Proton was updated since the install, a newer catalog release supports the
+  selected Proton, or BSIPA was added to an instance installed without the mod fixes;
+- after BSIPA is installed or updated, which puts its x64 files back.
+
+When the native build can't run (no release for the selected Proton yet, the install failed, or the
+launch can't be planned), the launch uninstalls it and starts the x64 build, keeping the user's
+choice so a later launch goes native again. Uninstalling needs nothing from the release.
 
 ## Install
 
@@ -23,7 +58,7 @@ Unity engine (from `Beat Saber_Data/globalgamemanagers`) must be `runtime.json`'
 the Proton build (`<Proton>/version`) must belong to one of its `protonVersions`, the release must
 have all its DLLs, and Proton must be ARM64. If the prefix doesn't exist yet, Proton creates it
 (`proton run wineboot`). Install waits up to 30 s for Windows programs still running in the prefix
-(found through `/proc`) and gives up with `PREFIX_BUSY`.
+(processes with `WINEPREFIX=<prefix>/pfx` in `/proc`) and gives up with `PREFIX_BUSY`.
 
 In the instance (the originals go to `.bs-arm64/backup/`, added files are listed in `.bs-arm64/added`):
 
@@ -71,6 +106,7 @@ correctly, with their original backups:
 | `installed` | Beat Saber version at install time, e.g. `1.44.1`; present = installed |
 | `mods` | `1` with the BSIPA fixes, `0` without; absent (0.1.0) means `1` |
 | `proton-version` | the Proton build the instance was installed with, e.g. `proton-11.0-3-arm64` |
+| `bsm-release.json` | BSManager's: the catalog release (`tag`) and the unpacked runtime (`dir`) it installed from |
 
 Files an older release added and newer ones don't (`vcruntime140_1.dll` up to 0.2.1) stay in `added`,
 so uninstall still removes them.
@@ -105,6 +141,34 @@ the Frame's non-VR frame limiter applies. On top of the inherited environment it
   and `VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection`
 - with `debug`: `STEAMAPI_ARM64_LOG=1`, `XR_LOADER_DEBUG=all`, `DXVK_LOG_LEVEL=info`, and Wine's
   `+loaddll` and OpenXR channels
+
+BSManager's launcher runs `reaper … -- <Proton>/proton run "<instance>/Beat Saber.exe"` where an x64
+launch runs `proton run`: a user's launch options wrap the whole command (`gamemoderun %command%`),
+and its game arguments (`fpfc`, …) follow it. On top of the plan's environment come the launch mods'
+(`PROTON_LOG`, `OXR_PARALLEL_VIEWS`, FPFC's). The "Foveated rendering" launch mod turns foveated
+rendering on; without it, Beat Saber's switch in Steam decides. BSManager doesn't use `debug`.
+
+## In the Flatpak
+
+BSManager's Flatpak runs Proton on the host (`flatpak-spawn --host`), like its other Proton commands.
+The paths it writes or passes (the instance, the prefix, the symlinks to Proton's `.so` files, the
+Proton and Steam folders) are the same on the host for every folder the sandbox has access to. What
+the sandbox can't see is done on the host:
+
+- **Programs in the prefix**: the sandbox's `/proc` only lists the sandbox's processes. The wait runs
+  a short `bash` script on the host instead
+  ([`HOST_PREFIX_PROGRAMS_SCRIPT`](../../../src/main/services/bs-arm64/command-runner.ts)) that reads
+  `/proc/<pid>/environ` of the user's processes, as the check outside the Flatpak does. If it can't
+  run, install fails with `PREFIX_FAILED` rather than assume an idle prefix.
+- **Steam's files**: the reaper (`steamrtarm64/`) and `config/loginusers.vdf` are outside the
+  Flatpak's filesystem access, so they are checked and read with `test -f` and `cat` on the host.
+- **The prefix's links**: after install links `aarch64-unix/*_a64.so` to Proton's `.so` files, it
+  checks with `test -f` on the host that they resolve.
+- `DISPLAY` and `XDG_RUNTIME_DIR` aren't passed from the sandbox: the game gets the host session's,
+  as an x64 launch does.
+
+A timed-out command gets `SIGTERM` first, which `flatpak-spawn` passes on to the host. The Unity
+files bs-arm64 left in `~/.cache/bs-arm64` aren't reused in the Flatpak, which can't read them.
 
 ## Errors
 

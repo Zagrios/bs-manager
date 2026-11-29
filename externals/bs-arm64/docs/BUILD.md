@@ -100,7 +100,33 @@ The version is `$BS_ARM64_VERSION`, or else `dev`.
 To make a release reach users, add its `catalog-entry.json` to `assets/jsons/bs-arm64-releases.json`
 (newest first). BSManager reads that file from `master`, so this needs no BSManager release. A
 release for a new Proton version goes on top; the older release stays in the catalog for users
-still on its Proton.
+still on its Proton. BSManager downloads the tarball from the release with the entry's `tag`; see
+[INSTALL.md](INSTALL.md#getting-a-release) for how it checks and unpacks it.
+
+### Testing a release before it is in the catalog
+
+Two environment variables let a BSManager install from another catalog. They are for development
+only: BSManager reads them only when they are set, and logs a warning when it uses them. The
+catalog's SHA-256 pins still apply.
+
+| Variable | Value |
+|---|---|
+| `BSM_BS_ARM64_CATALOG` | a catalog file (path) or URL, in the format of `bs-arm64-releases.json`. Used alone: if it can't be read or isn't valid, BSManager offers no native runtime rather than one from its usual catalog |
+| `BSM_BS_ARM64_REPOSITORY` | `owner/repo` whose GitHub releases the tarballs are downloaded from, e.g. a fork that published `bs-arm64-v0.5.0` |
+
+For example, after publishing a `bs-arm64-v<version>` release in your fork (the workflow attaches
+the tarball and `catalog-entry.json` to it):
+
+```sh
+echo "[$(cat catalog-entry.json)]" > "$HOME/BSManager/bs-arm64-test-catalog.json"
+export BSM_BS_ARM64_CATALOG="$HOME/BSManager/bs-arm64-test-catalog.json"
+export BSM_BS_ARM64_REPOSITORY=<you>/bs-manager
+# then start BSManager from this shell
+```
+
+The path must be absolute (no `~`). In the Flatpak, pass the variables with
+`flatpak run --env=BSM_BS_ARM64_CATALOG=… --env=BSM_BS_ARM64_REPOSITORY=… <app id>`, and keep the
+catalog in a folder the Flatpak can read, such as `~/BSManager`.
 
 ## Keeping in sync with Proton
 
