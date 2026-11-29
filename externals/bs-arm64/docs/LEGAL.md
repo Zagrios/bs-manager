@@ -58,7 +58,7 @@ release.
 
 BSManager ([`unity-fetch.ts`](../../../src/main/services/bs-arm64/unity-fetch.ts)) downloads and patches these on the user's machine.
 
-BSManager's installer for the runtime ([`src/main/services/bs-arm64`]({S})) is a TypeScript port of
+BSManager's installer for the runtime ([`src/main/services/bs-arm64`](../../../src/main/services/bs-arm64)) is a TypeScript port of
 bs-arm64's MIT-licensed Python installer and keeps its copyright notice; as part of BSManager it is
 distributed under BSManager's GPL-3.0.
 
