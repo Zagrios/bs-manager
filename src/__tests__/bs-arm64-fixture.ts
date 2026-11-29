@@ -203,9 +203,10 @@ export function unityPkg(members: Record<string, Buffer | string>): Buffer {
     return xarPkg(gzipSync(cpio(members)));
 }
 
-function tarHeader(name: string, size: number, type: string): Buffer {
+function tarHeader(name: string, size: number, type: string, linkName = ""): Buffer {
     const header = Buffer.alloc(512);
     header.write(name.slice(0, 100), 0, "utf8");
+    header.write(linkName.slice(0, 100), 157, "utf8");
     header.write("0000644\0", 100, "latin1");
     header.write("0000000\0", 108, "latin1");
     header.write("0000000\0", 116, "latin1");
@@ -238,6 +239,26 @@ export function tgz(members: Record<string, Buffer | string>): Buffer {
             parts.push(tarHeader("PaxHeader", pax.length, "x"), padded(pax));
         }
         parts.push(tarHeader(name, data.length, "0"), padded(data));
+    }
+    parts.push(Buffer.alloc(1024));
+    return gzipSync(Buffer.concat(parts));
+}
+
+export type TarMember = { name: string; type?: "0" | "1" | "2" | "3" | "5" | "6"; data?: Buffer | string; linkName?: string };
+
+/**
+ * A .tgz as GNU tar writes one (`tar -czf`, as build.sh packages a runtime release): directory
+ * members, GNU long names ("././@LongLink"), and other member types for the negative tests.
+ */
+export function gnuTgz(members: TarMember[]): Buffer {
+    const parts: Buffer[] = [];
+    for (const { name, type = "0", data = "", linkName } of members) {
+        const content = Buffer.from(data);
+        if (Buffer.byteLength(name) > 100) {
+            const longName = Buffer.from(`${name}\0`);
+            parts.push(tarHeader("././@LongLink", longName.length, "L"), padded(longName));
+        }
+        parts.push(tarHeader(name, content.length, type, linkName), padded(content));
     }
     parts.push(Buffer.alloc(1024));
     return gzipSync(Buffer.concat(parts));

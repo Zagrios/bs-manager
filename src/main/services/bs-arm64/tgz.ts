@@ -1,13 +1,26 @@
+import { mkdir, open } from "node:fs/promises";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { StreamReader } from "./stream-reader";
 
 /**
- * Read one regular file out of a gzip-compressed tar stream (e.g. an npm/UPM package .tgz),
- * front to back, stopping once it is found. Handles ustar prefixes, pax and GNU long names.
+ * gzip-compressed tar streams, read front to back: one regular file out of a package .tgz (Unity's
+ * OpenXR package), or every file of a runtime release tarball. Handles ustar prefixes, pax and
+ * GNU long names.
  */
 
 const BLOCK = 512;
+
+type TarSource = AsyncIterable<Buffer | Uint8Array | string>;
+
+/** A tar member; its data follows it in the stream. */
+type TarEntry = {
+    name: string;
+    /** Type flag: "0" file, "5" directory, "1" hard link, "2" symlink, ... */
+    type: string;
+    size: number;
+};
 
 function cString(block: Buffer, start: number, length: number): string {
     const field = block.subarray(start, start + length);
@@ -56,8 +69,15 @@ function paxPath(records: Buffer): string | undefined {
     return found;
 }
 
-/** The content of the member named memberName, or null if the archive has none. */
-export async function readTgzMember(source: AsyncIterable<Buffer | Uint8Array | string>, memberName: string): Promise<Buffer | null> {
+function isRegularFile(type: string): boolean {
+    return type === "0" || type === "7";
+}
+
+/**
+ * Calls visit for every member of the archive, in order, until it returns true. visit may read
+ * the member's data from tar (at most entry.size bytes); the rest is skipped afterwards.
+ */
+async function walkTgz(source: TarSource, visit: (entry: TarEntry, tar: StreamReader) => Promise<boolean>): Promise<void> {
     const gunzip = createGunzip();
     const input = Readable.from(source);
     input.on("error", error => gunzip.destroy(error));
@@ -67,13 +87,13 @@ export async function readTgzMember(source: AsyncIterable<Buffer | Uint8Array | 
         let longName: string | undefined;
         for (;;) {
             const block = await tar.read(BLOCK);
-            if (block.length === 0) { return null; } // end without end-of-archive blocks
+            if (block.length === 0) { return; } // end without end-of-archive blocks
             if (block.length < BLOCK) { throw new Error("unexpected end of tar archive"); }
-            if (isZeroBlock(block)) { return null; }
+            if (isZeroBlock(block)) { return; }
             if (!checksumOk(block)) { throw new Error("bad tar header checksum"); }
 
             const size = tarNumber(block, 124, 12);
-            const type = String.fromCharCode(block[156] || 0x30);
+            const type = String.fromCodePoint(block[156] || 0x30);
             const padded = Math.ceil(size / BLOCK) * BLOCK;
 
             if (type === "x" || type === "L") { // name of the next member
@@ -83,20 +103,90 @@ export async function readTgzMember(source: AsyncIterable<Buffer | Uint8Array | 
                     : cString(data, 0, size);
                 continue;
             }
+            if (type === "g") { // pax global header: nothing we use
+                await tar.skip(padded, "tar archive");
+                continue;
+            }
             const ustar = block.toString("latin1", 257, 262) === "ustar";
             const prefix = ustar ? cString(block, 345, 155) : "";
-            let name = longName ?? (prefix ? `${prefix}/${cString(block, 0, 100)}` : cString(block, 0, 100));
+            const name = (longName ?? (prefix ? `${prefix}/${cString(block, 0, 100)}` : cString(block, 0, 100))).replace(/\/+$/, "");
             longName = undefined;
-            name = name.replace(/\/+$/, "");
 
-            if (name === memberName && (type === "0" || type === "7")) {
-                return await tar.readExactly(size, "tar archive");
-            }
-            await tar.skip(padded, "tar archive");
+            const start = tar.pos;
+            if (await visit({ name, type, size }, tar)) { return; }
+            await tar.skip(padded - (tar.pos - start), "tar archive");
         }
     } finally {
         gunzip.destroy();
         await tar.close();
         input.destroy();
     }
+}
+
+/** The content of the member named memberName, or null if the archive has none. */
+export async function readTgzMember(source: TarSource, memberName: string): Promise<Buffer | null> {
+    let found: Buffer | null = null;
+    await walkTgz(source, async (entry, tar) => {
+        if (entry.name !== memberName || !isRegularFile(entry.type)) { return false; }
+        found = await tar.readExactly(entry.size, "tar archive");
+        return true;
+    });
+    return found;
+}
+
+/**
+ * The member's path relative to the output dir, or an error message: only plain relative paths,
+ * so nothing is written outside the output dir.
+ */
+function safeRelativePath(name: string): string {
+    const rel = name.replace(/^(\.\/)+/, "");
+    const parts = rel.split("/");
+    if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel.includes("\\") || rel.includes("\0")
+        || parts.some(part => part === ".." || part === "." || part === "")) {
+        throw new Error(`unsafe path in tar archive: ${JSON.stringify(name)}`);
+    }
+    return rel;
+}
+
+/**
+ * Unpacks every regular file and directory of a .tgz into outDir (created if needed) and returns
+ * the files' relative paths. The archive is untrusted: absolute paths, "..", links and special
+ * files make it fail; so does a file that is in the archive twice. Files get mode 0644.
+ */
+export async function extractTgz(source: TarSource, outDir: string): Promise<string[]> {
+    const root = path.resolve(outDir);
+    await mkdir(root, { recursive: true });
+    const files: string[] = [];
+    const seen = new Set<string>();
+    await walkTgz(source, async (entry, tar) => {
+        if (entry.type === "5" && /^(\.\/?)?$/.test(entry.name)) { return false; } // the archive's root, "./"
+        const rel = safeRelativePath(entry.name);
+        if (entry.type === "5") {
+            await mkdir(path.join(root, ...rel.split("/")), { recursive: true });
+            return false;
+        }
+        if (!isRegularFile(entry.type)) {
+            throw new Error(`unsupported member in tar archive (type ${JSON.stringify(entry.type)}): ${JSON.stringify(entry.name)}`);
+        }
+        if (seen.has(rel)) { throw new Error(`duplicate member in tar archive: ${JSON.stringify(entry.name)}`); }
+        seen.add(rel);
+        const target = path.join(root, ...rel.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        // "wx": never through a file or link that is already there
+        const handle = await open(target, "wx", 0o644);
+        try {
+            let left = entry.size;
+            while (left > 0) {
+                const data = await tar.readSome(Math.min(left, 1 << 20));
+                if (!data.length) { throw new Error("unexpected end of tar archive"); }
+                await handle.write(data);
+                left -= data.length;
+            }
+        } finally {
+            await handle.close();
+        }
+        files.push(rel);
+        return false;
+    });
+    return files;
 }

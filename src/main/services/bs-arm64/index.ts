@@ -8,7 +8,7 @@
  *   runtime-manifest   runtime.json of a runtime release, checksums
  *   unity-fetch        Unity's ARM64 player and OpenXR plugin, from Unity's servers, cached
  *   unity-pkg          stream-extract files from Unity's .pkg installers (xar + gzip + cpio)
- *   tgz                one file out of a .tgz
+ *   tgz                .tgz archives: one member, or all files of a runtime release
  *   openxr-patch       make the UWP UnityOpenXR.dll load in a desktop process
  *   bs-arm64-instance  a Beat Saber folder: versions, backup, install record (.bs-arm64/)
  *   bs-arm64-install   install / uninstall / status
