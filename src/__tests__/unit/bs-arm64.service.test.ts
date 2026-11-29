@@ -8,6 +8,7 @@ import {
     bsArm64ModsUnavailable,
     findBsArm64Release,
     isBsArm64Catalog,
+    isGitHubRepository,
     lineReader,
     parseBsArm64InstallerLine,
     pickArm64ProtonFolder,
@@ -41,82 +42,113 @@ jest.mock("main/services/mods/bs-mods-manager.service", () => ({ BsModsManagerSe
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
 
+/** A catalog entry as build.sh writes it (catalog-entry.json) */
 function release(version: string, protonVersions: BsArm64Release["protonVersions"], extra: Partial<BsArm64Release> = {}): BsArm64Release {
-    return { version, protonVersions, bsVersions: ["1.44.1"], bsipaVersions: ["4.3.7"], ...extra };
+    return { version, tag: `bs-arm64-v${version}`, protonVersions, bsVersions: ["1.44.1"], bsipaVersions: ["4.3.7"], ...extra };
+}
+
+function asset(version: string, proton: string, sha256 = SHA_A): BsArm64Release["protonVersions"][string] {
+    return { artifact: `bs-arm64-${version}-${proton}.tar.gz`, sha256 };
 }
 
 describe("bs-arm64 release catalog", () => {
-    it("accepts the catalog bundled with BSManager", async () => {
+    it("accepts the catalog bundled with BSManager (empty until BSManager's first runtime release)", async () => {
         const bundled = await fs.readJson(path.join(__dirname, "../../../assets/jsons/bs-arm64-releases.json"));
         expect(isBsArm64Catalog(bundled)).toBe(true);
-        expect(bundled.length).toBeGreaterThan(0);
     });
 
-    it("accepts releases with a pinned SHA-256 for every asset", () => {
-        expect(isBsArm64Catalog([release("v0.4.1", { "proton-11.0-2c": { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A } })])).toBe(true);
+    it("accepts build.sh's catalog entries, with a pinned SHA-256 for every asset", () => {
+        expect(isBsArm64Catalog([release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") })])).toBe(true);
+        expect(isBsArm64Catalog([release("0.5.1-rc.1", { "proton-11.0-3": asset("0.5.1-rc.1", "proton-11.0-3") })])).toBe(true);
         expect(isBsArm64Catalog([])).toBe(true);
     });
 
     it("rejects assets without a valid SHA-256", () => {
-        const asset = { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz" };
-        expect(isBsArm64Catalog([release("v0.4.1", { "proton-11.0-2c": asset as never })])).toBe(false);
-        expect(isBsArm64Catalog([release("v0.4.1", { "proton-11.0-2c": { ...asset, sha256: "ABC" } })])).toBe(false);
+        const { artifact } = asset("0.5.0", "proton-11.0-3");
+        expect(isBsArm64Catalog([release("0.5.0", { "proton-11.0-3": { artifact } as never })])).toBe(false);
+        expect(isBsArm64Catalog([release("0.5.0", { "proton-11.0-3": { artifact, sha256: "ABC" } })])).toBe(false);
     });
 
     it("rejects artifact names and tags that could leave the download URL or cache dir", () => {
-        const ok = { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A };
-        expect(isBsArm64Catalog([release("v0.4.1", { p: { ...ok, artifact: "../bs-arm64-x.tar.gz" } })])).toBe(false);
-        expect(isBsArm64Catalog([release("v0.4.1", { p: { ...ok, artifact: "bs-arm64-..tar.gz" } })])).toBe(false);
-        expect(isBsArm64Catalog([release("v0.4.1", { p: { ...ok, artifact: "evil.sh" } })])).toBe(false);
-        expect(isBsArm64Catalog([release("v0.4.1/../x", { p: ok })])).toBe(false);
-        expect(isBsArm64Catalog([release("latest", { p: ok })])).toBe(false);
+        const ok = asset("0.5.0", "proton-11.0-3");
+        const withArtifact = (artifact: string) => [release("0.5.0", { "proton-11.0-3": { ...ok, artifact } })];
+        expect(isBsArm64Catalog(withArtifact("../bs-arm64-0.5.0-x.tar.gz"))).toBe(false);
+        expect(isBsArm64Catalog(withArtifact("bs-arm64-0.5.0-..tar.gz"))).toBe(false);
+        expect(isBsArm64Catalog(withArtifact("evil.sh"))).toBe(false);
+        // Another release's tarball
+        expect(isBsArm64Catalog(withArtifact("bs-arm64-0.4.0-proton-11.0-3.tar.gz"))).toBe(false);
+        expect(isBsArm64Catalog([release("0.5.0", { "../x": ok })])).toBe(false);
+        expect(isBsArm64Catalog([release("0.5.0/../x", { "proton-11.0-3": ok })])).toBe(false);
+        expect(isBsArm64Catalog([release("latest", { "proton-11.0-3": ok })])).toBe(false);
+    });
+
+    it("accepts only bs-arm64-v<version> tags", () => {
+        const assets = { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") };
+        expect(isBsArm64Catalog([release("0.5.0", assets, { tag: "v0.5.0" })])).toBe(false);
+        expect(isBsArm64Catalog([release("0.5.0", assets, { tag: "bs-arm64-v0.5.1" })])).toBe(false);
+        expect(isBsArm64Catalog([release("0.5.0", assets, { tag: "bs-arm64-v0.5.0/../../v1.0.0" })])).toBe(false);
+        expect(isBsArm64Catalog([{ ...release("0.5.0", assets), tag: undefined }])).toBe(false);
+        // DaVarga/bs-arm64's catalog format (#1160)
+        expect(isBsArm64Catalog([{ ...release("v0.4.1", { "proton-11.0-2c": asset("v0.4.1", "proton-11.0-2c") }), tag: undefined }])).toBe(false);
     });
 
     it("rejects anything that isn't a list of releases", () => {
         expect(isBsArm64Catalog({})).toBe(false);
-        expect(isBsArm64Catalog([{ version: "v0.4.1" }])).toBe(false);
+        expect(isBsArm64Catalog([{ version: "0.5.0", tag: "bs-arm64-v0.5.0" }])).toBe(false);
+        expect(isBsArm64Catalog([release("0.5.0", [] as never)])).toBe(false);
         expect(isBsArm64Catalog(undefined)).toBe(false);
+    });
+
+    it("accepts only owner/repo for the repository override", () => {
+        expect(isGitHubRepository("yutamago/bs-manager")).toBe(true);
+        expect(isGitHubRepository("Zagrios/bs-manager.v2")).toBe(true);
+        for (const bad of ["bs-manager", "a/b/c", "../x", "a/..", "evil.com/x?y", "", undefined]) {
+            expect([bad, isGitHubRepository(bad)]).toEqual([bad, false]);
+        }
     });
 });
 
 describe("findBsArm64Release", () => {
-    const v040 = release("v0.4.0", {
-        "proton-11.0-2c": { artifact: "bs-arm64-v0.4.0-proton-11.0-2c.tar.gz", sha256: SHA_A },
-        "proton-11.0-3": { artifact: "bs-arm64-v0.4.0-proton-11.0-3.tar.gz", sha256: SHA_B },
+    const v050 = release("0.5.0", {
+        "proton-11.0-2c": asset("0.5.0", "proton-11.0-2c"),
+        "proton-11.0-3": asset("0.5.0", "proton-11.0-3", SHA_B),
     });
-    const v041 = release("v0.4.1", {
-        "proton-11.0-2c": { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A },
-        // Same files as 2c
-        "proton-11.0-2e": { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A },
+    const v051 = release("0.5.1", {
+        "proton-11.0-3": asset("0.5.1", "proton-11.0-3"),
+        // Same files as 3
+        "proton-11.0-3b": asset("0.5.1", "proton-11.0-3"),
     });
-    const catalog = [v041, v040];
+    const catalog = [v051, v050];
 
     it("picks the newest release with an asset for the Proton build", () => {
-        expect(findBsArm64Release(catalog, "proton-11.0-2c-arm64")).toEqual({ release: v041, asset: v041.protonVersions["proton-11.0-2c"] });
-        expect(findBsArm64Release(catalog, "proton-11.0-2e-arm64")?.asset.artifact).toBe("bs-arm64-v0.4.1-proton-11.0-2c.tar.gz");
+        expect(findBsArm64Release(catalog, "proton-11.0-3-arm64")).toEqual({ release: v051, asset: v051.protonVersions["proton-11.0-3"] });
+        expect(findBsArm64Release(catalog, "proton-11.0-3b-arm64")?.asset.artifact).toBe("bs-arm64-0.5.1-proton-11.0-3.tar.gz");
     });
 
     it("falls back to an older release that still supports the Proton build", () => {
-        expect(findBsArm64Release(catalog, "proton-11.0-3-arm64")).toEqual({ release: v040, asset: v040.protonVersions["proton-11.0-3"] });
+        expect(findBsArm64Release(catalog, "proton-11.0-2c-arm64")).toEqual({ release: v050, asset: v050.protonVersions["proton-11.0-2c"] });
     });
 
     it("supports only the Proton builds the catalog lists, matched exactly", () => {
         expect(findBsArm64Release(catalog, "GE-Proton11-7")).toBeUndefined();
-        expect(findBsArm64Release(catalog, "proton-11.0-2cd-arm64")).toBeUndefined();
+        expect(findBsArm64Release(catalog, "proton-11.0-3bd-arm64")).toBeUndefined();
     });
 
     it("finds nothing without a Proton build", () => {
         expect(findBsArm64Release(catalog, undefined)).toBeUndefined();
     });
 
-    it("downloads only from bs-arm64's own releases", () => {
-        expect(bsArm64DownloadUrl({ release: v041, asset: v041.protonVersions["proton-11.0-2c"] }))
-            .toBe("https://github.com/DaVarga/bs-arm64/releases/download/v0.4.1/bs-arm64-v0.4.1-proton-11.0-2c.tar.gz");
+    it("downloads from BSManager's own releases, by the release's tag", () => {
+        const match = { release: v051, asset: v051.protonVersions["proton-11.0-3b"] };
+        expect(bsArm64DownloadUrl(match))
+            .toBe("https://github.com/Zagrios/bs-manager/releases/download/bs-arm64-v0.5.1/bs-arm64-0.5.1-proton-11.0-3.tar.gz");
+        expect(bsArm64DownloadUrl(match, "yutamago/bs-manager"))
+            .toBe("https://github.com/yutamago/bs-manager/releases/download/bs-arm64-v0.5.1/bs-arm64-0.5.1-proton-11.0-3.tar.gz");
     });
 });
 
 describe("bsArm64ModsUnavailable", () => {
-    const v041 = release("v0.4.1", {});
+    const v041 = release("0.5.0", {});
 
     it("offers mod support for a BSIPA version the release was tested with", () => {
         expect(bsArm64ModsUnavailable(v041, "4.3.7")).toBeUndefined();
@@ -134,21 +166,24 @@ describe("bsArm64ModsUnavailable", () => {
 describe("getCatalog", () => {
     let assets: string;
     let getJSON: jest.Mock;
-    const remote = [release("v0.5.0", { "proton-11.0-3": { artifact: "bs-arm64-v0.5.0-proton-11.0-3.tar.gz", sha256: SHA_B } })];
-    const bundled = [release("v0.4.1", { "proton-11.0-2c": { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A } })];
+    let env: NodeJS.ProcessEnv;
+    const remote = [release("0.5.1", { "proton-11.0-3": asset("0.5.1", "proton-11.0-3", SHA_B) })];
+    const bundled = [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") })];
 
     const service = () => {
         (BsArm64Service as unknown as { instance?: BsArm64Service }).instance = undefined;
         const s = BsArm64Service.getInstance() as unknown as Record<string, unknown>;
         s.request = { getJSON };
         s.utils = { getAssestsJsonsPath: () => assets };
-        return s as unknown as { getCatalog(o?: { refresh?: boolean }): Promise<BsArm64Release[]> };
+        s.env = env;
+        return s as unknown as { getCatalog(o?: { refresh?: boolean }): Promise<BsArm64Release[]>; downloadRepository(): string };
     };
 
     beforeEach(async () => {
         assets = await fs.mkdtemp(path.join(os.tmpdir(), "bsm-arm64-assets-"));
         await fs.outputJson(path.join(assets, "bs-arm64-releases.json"), bundled);
         getJSON = jest.fn(async () => ({ data: remote, headers: {} }));
+        env = {};
     });
 
     afterEach(async () => {
@@ -166,7 +201,7 @@ describe("getCatalog", () => {
     });
 
     it("falls back to the bundled catalog when the remote one is invalid", async () => {
-        getJSON.mockResolvedValue({ data: [{ version: "v9.9.9", protonVersions: { x: { artifact: "bs-arm64-x.tar.gz" } } }], headers: {} });
+        getJSON.mockResolvedValue({ data: [{ version: "9.9.9", protonVersions: { x: { artifact: "bs-arm64-x.tar.gz" } } }], headers: {} });
         await expect(service().getCatalog()).resolves.toEqual(bundled);
     });
 
@@ -177,6 +212,37 @@ describe("getCatalog", () => {
         expect(getJSON).toHaveBeenCalledTimes(1);
         await s.getCatalog({ refresh: true });
         expect(getJSON).toHaveBeenCalledTimes(2);
+    });
+
+    it("uses only the developer's catalog file when BSM_BS_ARM64_CATALOG is set", async () => {
+        const file = path.join(assets, "dev-catalog.json");
+        const dev = [release("0.6.0-dev.1", { "proton-11.0-3": asset("0.6.0-dev.1", "proton-11.0-3") })];
+        await fs.outputJson(file, dev);
+        env = { BSM_BS_ARM64_CATALOG: file };
+        await expect(service().getCatalog()).resolves.toEqual(dev);
+        expect(getJSON).not.toHaveBeenCalled();
+    });
+
+    it("downloads the developer's catalog from a URL", async () => {
+        env = { BSM_BS_ARM64_CATALOG: "https://example.org/catalog.json" };
+        await expect(service().getCatalog()).resolves.toEqual(remote);
+        expect(getJSON).toHaveBeenCalledWith("https://example.org/catalog.json", expect.objectContaining({ retryLimit: 0 }));
+    });
+
+    it("offers nothing, rather than another catalog, when the developer's catalog is missing or invalid", async () => {
+        env = { BSM_BS_ARM64_CATALOG: path.join(assets, "missing.json") };
+        await expect(service().getCatalog()).resolves.toEqual([]);
+        await fs.outputJson(path.join(assets, "invalid.json"), [{ version: "0.5.0" }]);
+        env = { BSM_BS_ARM64_CATALOG: path.join(assets, "invalid.json") };
+        await expect(service().getCatalog()).resolves.toEqual([]);
+    });
+
+    it("downloads from the repository BSM_BS_ARM64_REPOSITORY names, if it is an owner/repo", () => {
+        expect(service().downloadRepository()).toBe("Zagrios/bs-manager");
+        env = { BSM_BS_ARM64_REPOSITORY: "yutamago/bs-manager" };
+        expect(service().downloadRepository()).toBe("yutamago/bs-manager");
+        env = { BSM_BS_ARM64_REPOSITORY: "evil.com/x/../y" };
+        expect(() => service().downloadRepository()).toThrow("is not an owner/repo");
     });
 });
 
@@ -256,8 +322,7 @@ describe("runInstaller", () => {
 
 describe("prepareLaunch", () => {
     const VERSION = { BSVersion: "1.44.1" } as BSVersion;
-    const asset = { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A };
-    const v041 = release("v0.4.1", { "proton-11.0-2c": asset });
+    const v041 = release("0.4.1", { "proton-11.0-2c": asset("0.4.1", "proton-11.0-2c") });
 
     let root: string;
     let instance: string;
@@ -295,7 +360,7 @@ describe("prepareLaunch", () => {
         install = jest.spyOn(service, "install").mockImplementation(() => new Observable(obs => {
             (async () => {
                 if (installFails) { throw new CustomError("download failed", BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.DOWNLOAD_FAILED); }
-                await installedAs("v0.4.1");
+                await installedAs("bs-arm64-v0.4.1");
                 await fs.writeJson(path.join(instance, ".bsm-arm64.json"), { native: true });
                 script = { installed: true, mods: true, ready: true };
             })().then(() => obs.complete(), e => obs.error(e));
@@ -317,14 +382,14 @@ describe("prepareLaunch", () => {
     });
 
     it("launches an up-to-date native instance as it is", async () => {
-        await installedAs("v0.4.1");
+        await installedAs("bs-arm64-v0.4.1");
         await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
         expect(install).not.toHaveBeenCalled();
         expect(events).toEqual([]);
     });
 
     it("repairs the native build after a Proton update, then launches it", async () => {
-        await installedAs("v0.4.1");
+        await installedAs("bs-arm64-v0.4.1");
         script = { installed: true, mods: true, ready: false };
         await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
         expect(install).toHaveBeenCalledTimes(1);
@@ -332,13 +397,13 @@ describe("prepareLaunch", () => {
     });
 
     it("updates to the catalog's newer release", async () => {
-        await installedAs("v0.4.0");
+        await installedAs("bs-arm64-v0.4.0");
         await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
         expect(install).toHaveBeenCalledTimes(1);
     });
 
     it("adds the mod fixes when BSIPA is installed in an instance installed without them", async () => {
-        await installedAs("v0.4.1");
+        await installedAs("bs-arm64-v0.4.1");
         script = { installed: true, mods: false, ready: true };
         await fs.outputFile(path.join(instance, "Beat Saber_Data", "Managed", "IPA.Injector.dll"), "");
         await prepare();
@@ -346,7 +411,7 @@ describe("prepareLaunch", () => {
     });
 
     it("falls back to x64 when no release supports the Proton build yet, and comes back when one does", async () => {
-        await installedAs("v0.4.1");
+        await installedAs("bs-arm64-v0.4.1");
         (service as unknown as Record<string, unknown>).linux = { isArm64Wine: () => true, getProtonBuild: () => "proton-11.0-3-arm64" };
 
         await expect(prepare()).resolves.toBeUndefined();
@@ -356,7 +421,7 @@ describe("prepareLaunch", () => {
 
         // The catalog now has a release for Proton 11.0-3
         (service as unknown as Record<string, unknown>).catalog = {
-            releases: [release("v0.5.0", { "proton-11.0-3": asset }), v041], time: Date.now(),
+            releases: [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") }), v041], time: Date.now(),
         };
         events = [];
         await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
@@ -364,7 +429,7 @@ describe("prepareLaunch", () => {
     });
 
     it("launches x64 when the install fails", async () => {
-        await installedAs("v0.4.0");
+        await installedAs("bs-arm64-v0.4.0");
         installFails = true;
         await expect(prepare()).resolves.toBeUndefined();
         expect(events).toEqual([
@@ -383,7 +448,7 @@ describe("prepareLaunch", () => {
     });
 
     it("puts the x64 files back when the user chose x64", async () => {
-        await installedAs("v0.4.1");
+        await installedAs("bs-arm64-v0.4.1");
         await fs.writeJson(path.join(instance, ".bsm-arm64.json"), { native: false });
         await expect(prepare()).resolves.toBeUndefined();
         expect(await fs.pathExists(releaseFile())).toBe(false);
@@ -408,7 +473,7 @@ describe("prepareLaunch", () => {
     });
 
     it("does nothing off ARM64 Linux", async () => {
-        await installedAs("v0.4.1");
+        await installedAs("bs-arm64-v0.4.1");
         jest.spyOn(service as any, "isLinuxArm64").mockReturnValue(false);
         await expect(prepare()).resolves.toBeUndefined();
         expect(events).toEqual([]);
@@ -416,10 +481,10 @@ describe("prepareLaunch", () => {
 });
 
 describe("pickArm64ProtonFolder", () => {
-    const catalog = [release("v0.4.1", { "proton-11.0-2e": { artifact: "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz", sha256: SHA_A } })];
+    const catalog = [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") })];
     const experimental = { folder: "/s/common/Proton Experimental (ARM64)", build: "proton-experimental-arm64" };
     const older = { folder: "/s/common/Proton 10.0 (ARM64)", build: "proton-10.0-3-arm64" };
-    const supported = { folder: "/s/common/Proton 11.0 (ARM64)", build: "proton-11.0-2e-arm64" };
+    const supported = { folder: "/s/common/Proton 11.0 (ARM64)", build: "proton-11.0-3-arm64" };
 
     it("prefers a Proton a release supports", () => {
         expect(pickArm64ProtonFolder([experimental, older, supported], catalog)).toBe(supported.folder);

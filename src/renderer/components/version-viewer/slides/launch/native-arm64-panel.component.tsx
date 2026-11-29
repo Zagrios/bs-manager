@@ -3,7 +3,7 @@ import { lastValueFrom, Observable } from "rxjs";
 import Tippy from "@tippyjs/react";
 import { BSVersion } from "shared/bs-version.interface";
 import {
-    BS_ARM64_REPOSITORY,
+    BS_ARM64_SOURCE_URL,
     BsArm64Progress,
     BsArm64Status,
     BsArm64Unsupported,
@@ -179,8 +179,8 @@ export function NativeArm64Panel({ version }: Readonly<Props>) {
                                     onClick={() => run("install")}
                                 />
                             )}
-                            <BsmLink className="text-xs underline" href={`https://github.com/${BS_ARM64_REPOSITORY}`}>
-                                github.com/{BS_ARM64_REPOSITORY}
+                            <BsmLink className="text-xs underline" href={BS_ARM64_SOURCE_URL}>
+                                {BS_ARM64_SOURCE_URL.replace(/^https:\/\//, "")}
                             </BsmLink>
                         </div>
                     </div>

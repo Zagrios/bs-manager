@@ -76,7 +76,7 @@
                     "uninstall-success": "Native ARM64 build removed"
                 },
                 "errors": {
-                    "BS_ARM64_NO_MATCHING_RELEASE": "No bs-arm64 release for this Proton version yet",
+                    "BS_ARM64_NO_MATCHING_RELEASE": "No native ARM64 runtime for this Proton version yet",
                     "BS_ARM64_CHECKSUM_MISMATCH": "Download corrupted (checksum mismatch)",
                     "BS_ARM64_INSTALLER_FAILED": "Native ARM64 install failed"
                 },

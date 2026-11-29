@@ -1,29 +1,35 @@
 /**
  * Native ARM64 build of Beat Saber for ARM64 Proton (e.g. the Steam Frame).
- * The runtime itself lives in https://github.com/DaVarga/bs-arm64. BSManager only installs the
- * releases listed in its own catalog, assets/jsons/bs-arm64-releases.json, and checks every
- * download against the SHA-256 pinned there before running the release's installer.
+ * BSManager builds the runtime itself (externals/bs-arm64) and publishes it as GitHub releases of
+ * its own repository, tagged bs-arm64-v<version>. It only installs the releases listed in its
+ * catalog, assets/jsons/bs-arm64-releases.json, and checks every download against the SHA-256
+ * pinned there before unpacking it. Nothing from the release is run: BSManager installs it.
  */
 
-export const BS_ARM64_REPOSITORY = "DaVarga/bs-arm64";
+export const BS_ARM64_REPOSITORY = "Zagrios/bs-manager";
+
+// Where the runtime's source and build are, for the Launch tab's link
+export const BS_ARM64_SOURCE_URL = `https://github.com/${BS_ARM64_REPOSITORY}/tree/master/externals/bs-arm64`;
 
 // Catalog of reviewed releases, bundled with BSManager and refreshed from this repository like
 // bs-versions.json, so a new release or Proton version needs a catalog update, not a BSManager release
 export const BS_ARM64_RELEASES_FILE = "bs-arm64-releases.json";
-export const BS_ARM64_RELEASES_URL = `https://raw.githubusercontent.com/Zagrios/bs-manager/master/assets/jsons/${BS_ARM64_RELEASES_FILE}`;
+export const BS_ARM64_RELEASES_URL = `https://raw.githubusercontent.com/${BS_ARM64_REPOSITORY}/master/assets/jsons/${BS_ARM64_RELEASES_FILE}`;
 
 export interface BsArm64ReleaseAsset {
-    // Release asset to install, e.g. "bs-arm64-v0.4.1-proton-11.0-2c.tar.gz"
+    // Release asset to install, e.g. "bs-arm64-0.5.0-proton-11.0-3.tar.gz"
     artifact: string;
     // SHA-256 of the asset (hex), checked before it is unpacked
     sha256: string;
 }
 
-/** A release in the catalog: entries of its bs-arm64-manifest.json, plus the pinned checksums. */
+/** A release in the catalog: the catalog-entry.json build.sh writes next to the tarball. */
 export interface BsArm64Release {
-    // Release tag, e.g. "v0.4.1"
+    // Runtime version, e.g. "0.5.0"
     version: string;
-    // Asset to install, by Proton tag ("proton-11.0-2e"), each tested on the Steam Frame
+    // Release tag in BS_ARM64_REPOSITORY: "bs-arm64-v" + version
+    tag: string;
+    // Asset to install, by Proton tag ("proton-11.0-3"), each tested on the Steam Frame
     protonVersions: Record<string, BsArm64ReleaseAsset>;
     bsVersions: string[];
     bsipaVersions: string[];
@@ -65,7 +71,7 @@ export interface BsArm64Status {
     // The game can be launched without installing again (false after a Proton update, or for an
     // instance installed by a release older than BSManager supports)
     ready: boolean;
-    // bs-arm64 release the instance was patched with, e.g. "v0.1.1"
+    // Release tag the instance was installed from, e.g. "bs-arm64-v0.5.0"
     installedRelease?: string;
 }
 

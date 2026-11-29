@@ -117,27 +117,43 @@ export type BsArm64ReleaseMatch = { release: BsArm64Release; asset: BsArm64Relea
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const CATALOG_TIMEOUT_MS = 15_000;
 
-// Strict, because tags and artifact names end up in download URLs and cache paths
-const RELEASE_TAG = /^v\d+(\.\d+)*(-[\w.]+)?$/;
+// Developer overrides, to test a runtime before it is released: a catalog (file path or URL)
+// instead of BSManager's, and the GitHub repository (owner/repo) its tags are downloaded from.
+// The catalog's SHA-256 pins still apply.
+export const BS_ARM64_CATALOG_ENV = "BSM_BS_ARM64_CATALOG";
+export const BS_ARM64_REPOSITORY_ENV = "BSM_BS_ARM64_REPOSITORY";
+
+// Strict, because versions, tags and artifact names end up in download URLs and cache paths
+const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$/;
 const ARTIFACT_NAME = /^bs-arm64-[\w.-]+\.tar\.gz$/;
+const PROTON_TAG = /^[\w.-]+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+const REPOSITORY = /^[A-Za-z0-9-]+\/[\w.-]+$/;
 
 function isStringArray(value: unknown): value is string[] {
     return Array.isArray(value) && value.every(v => typeof v === "string");
 }
 
-function isReleaseAsset(value: unknown): value is BsArm64ReleaseAsset {
+function isReleaseAsset(value: unknown, version: string): value is BsArm64ReleaseAsset {
     const asset = value as BsArm64ReleaseAsset;
     return typeof asset?.artifact === "string" && ARTIFACT_NAME.test(asset.artifact) && !asset.artifact.includes("..")
+        // build.sh names it bs-arm64-<version>-<Proton tag>.tar.gz
+        && asset.artifact.startsWith(`bs-arm64-${version}-`)
         && typeof asset.sha256 === "string" && SHA256.test(asset.sha256);
 }
 
 function isRelease(value: unknown): value is BsArm64Release {
     const release = value as BsArm64Release;
-    return typeof release?.version === "string" && RELEASE_TAG.test(release.version)
+    return typeof release?.version === "string" && VERSION.test(release.version)
+        && release.tag === `bs-arm64-v${release.version}`
         && isStringArray(release.bsVersions) && isStringArray(release.bsipaVersions)
-        && !!release.protonVersions && typeof release.protonVersions === "object"
-        && Object.values(release.protonVersions).every(isReleaseAsset);
+        && !!release.protonVersions && typeof release.protonVersions === "object" && !Array.isArray(release.protonVersions)
+        && Object.entries(release.protonVersions).every(([tag, asset]) => PROTON_TAG.test(tag) && isReleaseAsset(asset, release.version));
+}
+
+/** An owner/repo that can only name a GitHub repository. */
+export function isGitHubRepository(value: unknown): value is string {
+    return typeof value === "string" && REPOSITORY.test(value) && !value.includes("..");
 }
 
 /** A valid bs-arm64-releases.json: releases newest first. */
@@ -164,9 +180,9 @@ export function findBsArm64Release(catalog: BsArm64Release[], protonBuild: strin
     return undefined;
 }
 
-/** Where a catalog asset is downloaded from: always a release of BS_ARM64_REPOSITORY. */
-export function bsArm64DownloadUrl({ release, asset }: BsArm64ReleaseMatch): string {
-    return `https://github.com/${BS_ARM64_REPOSITORY}/releases/download/${release.version}/${asset.artifact}`;
+/** Where a catalog asset is downloaded from: a release of BSManager's repository (or the developer override's). */
+export function bsArm64DownloadUrl({ release, asset }: BsArm64ReleaseMatch, repository = BS_ARM64_REPOSITORY): string {
+    return `https://github.com/${repository}/releases/download/${release.tag}/${asset.artifact}`;
 }
 
 /** Why mod support can't be installed: no BSIPA, or one the release wasn't tested with. */
@@ -208,6 +224,8 @@ export class BsArm64Service {
     private readonly installLocation = InstallationLocationService.getInstance();
     private readonly request = RequestService.getInstance();
     private readonly utils = UtilsService.getInstance();
+
+    private readonly env: NodeJS.ProcessEnv = process.env;
 
     private catalog?: { releases: BsArm64Release[]; time: number };
 
@@ -384,7 +402,7 @@ export class BsArm64Service {
 
     /** Installed from the catalog's current release, set up for the selected Proton, with the mod fixes if BSIPA is there. */
     private async isUpToDate(versionPath: string, installed: InstalledRelease | undefined, match: BsArm64ReleaseMatch): Promise<boolean> {
-        if (!installed || installed.tag !== match.release.version || !(await fs.pathExists(path.join(installed.dir, "bs-arm64.sh")))) {
+        if (!installed || installed.tag !== match.release.tag || !(await fs.pathExists(path.join(installed.dir, "bs-arm64.sh")))) {
             return false;
         }
         const script = await this.scriptStatus(versionPath, installed).catch((): undefined => undefined);
@@ -441,7 +459,8 @@ export class BsArm64Service {
 
     /**
      * The release catalog: the one in this repository, else the copy bundled with BSManager
-     * (offline, or the remote one is invalid). Cached for a while.
+     * (offline, or the remote one is invalid). With BSM_BS_ARM64_CATALOG set, only that one.
+     * Cached for a while.
      */
     private async getCatalog({ refresh = false } = {}): Promise<BsArm64Release[]> {
         const cached = this.catalog;
@@ -449,26 +468,59 @@ export class BsArm64Service {
             return cached.releases;
         }
 
-        const releases = await this.getRemoteCatalog().catch(async (error): Promise<BsArm64Release[]> => {
-            log.warn("Could not get the remote bs-arm64 release catalog, using the bundled one", error);
-            return this.getBundledCatalog();
-        });
+        const override = this.env[BS_ARM64_CATALOG_ENV];
+        const releases = override
+            ? await this.getOverrideCatalog(override)
+            : await this.getCatalogFrom(BS_ARM64_RELEASES_URL).catch(async (error): Promise<BsArm64Release[]> => {
+                log.warn("Could not get the remote bs-arm64 release catalog, using the bundled one", error);
+                return this.getBundledCatalog();
+            });
         this.catalog = { releases, time: Date.now() };
         return releases;
     }
 
-    private async getRemoteCatalog(): Promise<BsArm64Release[]> {
+    /** A catalog from a URL or file; throws if it can't be read or isn't valid. */
+    private async getCatalogFrom(source: string): Promise<BsArm64Release[]> {
+        if (!/^https?:\/\//i.test(source)) {
+            const data: unknown = await fs.readJson(source);
+            if (!isBsArm64Catalog(data)) {
+                throw new Error(`Invalid bs-arm64 catalog ${source}`);
+            }
+            return data;
+        }
         const abort = new AbortController();
         const timeout = setTimeout(() => abort.abort(), CATALOG_TIMEOUT_MS);
         try {
-            const { data } = await this.request.getJSON<unknown>(BS_ARM64_RELEASES_URL, { signal: abort.signal, retryLimit: 0 });
+            const { data } = await this.request.getJSON<unknown>(source, { signal: abort.signal, retryLimit: 0 });
             if (!isBsArm64Catalog(data)) {
-                throw new Error(`Invalid ${BS_ARM64_RELEASES_FILE}`);
+                throw new Error(`Invalid bs-arm64 catalog ${source}`);
             }
             return data;
         } finally {
             clearTimeout(timeout);
         }
+    }
+
+    /** The developer's catalog. No fallback: installing from another catalog than the one being tested would mislead. */
+    private async getOverrideCatalog(source: string): Promise<BsArm64Release[]> {
+        log.warn(`${BS_ARM64_CATALOG_ENV} is set: using the native ARM64 runtime catalog ${source} (for development only)`);
+        return this.getCatalogFrom(source).catch((error): BsArm64Release[] => {
+            log.error(`Could not use ${BS_ARM64_CATALOG_ENV}=${source}, no native ARM64 runtime is available`, error);
+            return [];
+        });
+    }
+
+    /** Where the runtime tarballs are downloaded from: BSManager's repository, unless BSM_BS_ARM64_REPOSITORY names another. */
+    private downloadRepository(): string {
+        const override = this.env[BS_ARM64_REPOSITORY_ENV];
+        if (!override) {
+            return BS_ARM64_REPOSITORY;
+        }
+        if (!isGitHubRepository(override)) {
+            throw new CustomError(`${BS_ARM64_REPOSITORY_ENV}=${override} is not an owner/repo`, BsArm64Error.INSTALLER_FAILED);
+        }
+        log.warn(`${BS_ARM64_REPOSITORY_ENV} is set: downloading the native ARM64 runtime from ${override} (for development only)`);
+        return override;
     }
 
     private async getBundledCatalog(): Promise<BsArm64Release[]> {
@@ -497,13 +549,13 @@ export class BsArm64Service {
         const dir = path.join(this.releasesDir(), name);
         if (await fs.pathExists(path.join(dir, "bs-arm64.sh"))) {
             progress({ log: `Using ${name}` });
-            return { tag: release.version, dir };
+            return { tag: release.tag, dir };
         }
 
         await fs.ensureDir(this.releasesDir());
         const tarball = path.join(this.releasesDir(), asset.artifact);
         progress({ log: `Downloading ${asset.artifact}` });
-        await lastValueFrom(this.request.downloadFile(bsArm64DownloadUrl(match), tarball).pipe(
+        await lastValueFrom(this.request.downloadFile(bsArm64DownloadUrl(match, this.downloadRepository()), tarball).pipe(
             tap(p => p.total && progress({ percent: Math.round((p.current / p.total) * 100) }))
         ));
 
@@ -518,7 +570,7 @@ export class BsArm64Service {
         progress({ log: `Unpacking into ${this.releasesDir()}` });
         await this.run(`tar -xzf ${this.quote(tarball)} -C ${this.quote(this.releasesDir())}`, line => progress({ log: line }));
         await fs.remove(tarball);
-        return { tag: release.version, dir };
+        return { tag: release.tag, dir };
     }
 
     private sha256(file: string): Promise<string> {
