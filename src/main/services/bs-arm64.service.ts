@@ -17,12 +17,32 @@ import {
     BsArm64Progress,
     BsArm64Status,
     BsArm64Unsupported,
+    isBsArm64InstallerErrorCode,
 } from "shared/models/bs-arm64/bs-arm64.model";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { BSLaunchError, BSLaunchEvent, BSLaunchEventData, BSLaunchWarning } from "shared/models/bs-launch";
+import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
 import { tryit } from "shared/helpers/error.helpers";
-import { BsmShellLog, bsmSpawn } from "main/helpers/os.helpers";
 import { IS_FLATPAK } from "main/constants";
+import {
+    BsArm64Environment,
+    BsArm64Error as BsArm64InstallError,
+    BsArm64ErrorCode,
+    BsArm64Instance,
+    FetchStep,
+    getBsArm64Status,
+    installBsArm64Runtime,
+    legacyBsArm64CacheDir,
+    NativeLaunchPlan,
+    planNativeLaunch,
+    readRuntimeManifest,
+    RuntimeManifest,
+    uninstallBsArm64Runtime,
+    verifyRuntimeChecksums,
+} from "./bs-arm64";
+import { bsArm64HostAccess, spawnCommandRunner } from "./bs-arm64/command-runner";
+import { requestServiceDownloader } from "./bs-arm64/bs-arm64-download";
+import { extractTgz } from "./bs-arm64/tgz";
 import { BSLocalVersionService } from "./bs-local-version.service";
 import { InstallationLocationService } from "./installation-location.service";
 import { LinuxService } from "./linux.service";
@@ -31,10 +51,10 @@ import { SteamService } from "./steam.service";
 import { UtilsService } from "./utils.service";
 import { BsModsManagerService } from "./mods/bs-mods-manager.service";
 
-// Written by BSManager into the installer's state dir in the instance: which release (and where
-// it's unpacked) patched the instance. Uninstall removes the whole dir.
-// The installer's state dir in the instance, there while anything of the native build is
+// The install record of the native runtime in the instance (see externals/bs-arm64/docs/INSTALL.md),
+// there while anything of the native build is. Uninstalling removes it.
 const STATE_DIR = ".bs-arm64";
+// Written by BSManager into the record: the catalog release the instance was installed from
 const RELEASE_FILE = path.join(STATE_DIR, "bsm-release.json");
 
 // The user's choice for the instance, native or x64: {"native": boolean}. Outside .bs-arm64/, so
@@ -44,71 +64,18 @@ const CHOICE_FILE = ".bsm-arm64.json";
 // Present when BSIPA is installed (as BsModsManagerService checks)
 const BSIPA_INJECTOR = path.join("Beat Saber_Data", "Managed", "IPA.Injector.dll");
 
-// The part of `bs-arm64.sh status --json` BSManager uses (bs-arm64 docs/INSTALL.md, "For launchers")
-export type BsArm64ScriptStatus = {
-    installed: boolean;
-    mods: boolean;
-    // Launch works without installing again (Proton unchanged since install)
-    ready: boolean;
-};
+// Set by planNativeLaunch from BSManager's environment, which in the Flatpak is the sandbox's:
+// the game on the host gets the host session's own, as an x64 launch does
+const SANDBOX_ONLY_LAUNCH_ENV = ["DISPLAY", "XDG_RUNTIME_DIR"];
 
-/** The `result` line of a `--json` run of the installer. */
-export type BsArm64InstallerResult = { type: "result" } & Record<string, unknown>;
-
-/** One line of `bs-arm64.sh ... --json` output (bs-arm64 docs/INSTALL.md, "For launchers"). */
-export type BsArm64InstallerEvent =
-    | { type: "log" | "warning"; message: string }
-    | { type: "progress"; percent: number }
-    | { type: "error"; code: string; message: string }
-    | BsArm64InstallerResult;
-
-/** Parses an output line of the installer; anything that isn't one of its JSON objects is a log line. */
-export function parseBsArm64InstallerLine(line: string): BsArm64InstallerEvent {
-    try {
-        const parsed = JSON.parse(line);
-        switch (parsed?.type) {
-            case "log":
-            case "warning":
-                if (typeof parsed.message === "string") { return parsed; }
-                break;
-            case "progress":
-                if (typeof parsed.percent === "number") { return parsed; }
-                break;
-            case "error":
-                if (typeof parsed.code === "string" && typeof parsed.message === "string") { return parsed; }
-                break;
-            case "result":
-                return parsed;
-            default:
-                break;
-        }
-    } catch {
-        // not a JSON line (e.g. output of a program the installer runs)
-    }
-    return { type: "log", message: line };
-}
-
-/** Splits a stream into lines, also when a line arrives in several chunks. */
-export function lineReader(onLine: (line: string) => void): { push(chunk: Buffer | string): void; flush(): void } {
-    let pending = "";
-    const emit = (line: string) => {
-        const trimmed = line.trimEnd();
-        if (trimmed) { onLine(trimmed); }
-    };
-    return {
-        push(chunk) {
-            const lines = (pending + chunk.toString()).split("\n");
-            pending = lines.pop() ?? "";
-            lines.forEach(emit);
-        },
-        flush() {
-            emit(pending);
-            pending = "";
-        },
-    };
-}
-
+/** The catalog release an instance was installed from, and where its runtime is unpacked. */
 type InstalledRelease = { tag: string; dir: string };
+
+/** An unpacked, verified runtime release in the cache. */
+type PreparedRuntime = InstalledRelease & { manifest: RuntimeManifest };
+
+/** What the instance's install record says. */
+type InstanceState = { installed: boolean; mods: boolean; ready: boolean };
 
 /** A catalog release and its asset for the selected Proton build. */
 export type BsArm64ReleaseMatch = { release: BsArm64Release; asset: BsArm64ReleaseAsset };
@@ -116,6 +83,23 @@ export type BsArm64ReleaseMatch = { release: BsArm64Release; asset: BsArm64Relea
 // The catalog changes rarely; the status is asked for on every version view
 const CATALOG_TTL_MS = 10 * 60 * 1000;
 const CATALOG_TIMEOUT_MS = 15_000;
+
+/**
+ * An error of the native runtime install (BsArm64Error of main/services/bs-arm64, with its code) or
+ * of anything else, as the CustomError the Launch tab shows: INSTALLER_FAILED with the code as data,
+ * which selects the translated message. CustomErrors (no release, checksum) pass unchanged.
+ */
+export function toBsArm64CustomError(error: unknown): CustomError {
+    if (error instanceof CustomError) {
+        return error;
+    }
+    if (error instanceof BsArm64InstallError) {
+        // The same codes, as the renderer knows them
+        const { code }: { code: unknown } = error;
+        return new CustomError(error.message, BsArm64Error.INSTALLER_FAILED, isBsArm64InstallerErrorCode(code) ? code : undefined);
+    }
+    return new CustomError((error as Error)?.message ?? String(error), BsArm64Error.INSTALLER_FAILED);
+}
 
 // Developer overrides, to test a runtime before it is released: a catalog (file path or URL)
 // instead of BSManager's, and the GitHub repository (owner/repo) its tags are downloaded from.
@@ -204,10 +188,10 @@ export function pickArm64ProtonFolder(candidates: { folder: string; build?: stri
 }
 
 /**
- * Installs the native ARM64 runtime from https://github.com/DaVarga/bs-arm64 into a
- * Beat Saber instance. The catalog release matching the selected Proton build is downloaded,
- * checked against its pinned SHA-256 and unpacked into BSManager's cache, and its bs-arm64.sh
- * does the rest.
+ * Installs the native ARM64 runtime (externals/bs-arm64) into Beat Saber instances, with
+ * BSManager's own installer (main/services/bs-arm64). The catalog release matching the selected
+ * Proton build is downloaded from BSManager's releases, checked against its pinned SHA-256,
+ * unpacked into BSManager's cache and checked against its SHA256SUMS; nothing from it is run.
  */
 export class BsArm64Service {
     private static instance: BsArm64Service;
@@ -224,8 +208,10 @@ export class BsArm64Service {
     private readonly installLocation = InstallationLocationService.getInstance();
     private readonly request = RequestService.getInstance();
     private readonly utils = UtilsService.getInstance();
-
     private readonly env: NodeJS.ProcessEnv = process.env;
+    private readonly flatpak = IS_FLATPAK;
+    // In the Flatpak: the host, where Proton runs (processes, Steam's files); else this machine
+    private readonly host = bsArm64HostAccess(this.flatpak);
 
     private catalog?: { releases: BsArm64Release[]; time: number };
 
@@ -234,12 +220,11 @@ export class BsArm64Service {
     public async getStatus(version: BSVersion): Promise<BsArm64Status> {
         const versionPath = await this.localVersions.getVersionPath(version);
         const release = await this.readInstalledRelease(versionPath);
-        const script = release && await this.scriptStatus(versionPath, release);
+        const state = await this.instanceState(versionPath);
         const status: BsArm64Status = {
-            // Installed by a release without `status` (0.3.x and older): only a reinstall helps
-            installed: script ? script.installed : !!release,
-            mods: !!script?.mods,
-            ready: !!script?.ready,
+            installed: state.installed,
+            mods: state.mods,
+            ready: state.ready,
             native: await this.wantsNative(versionPath),
             protonVersion: this.linux.getProtonBuild(),
             installedRelease: release?.tag,
@@ -308,48 +293,67 @@ export class BsArm64Service {
     /**
      * Installs the native ARM64 build, always with the ARM64 mod loader fixes: the installer applies
      * them only when BSIPA is installed, and BSManager runs it again after every BSIPA install.
+     * Errors are CustomErrors (toBsArm64CustomError).
      */
     public install(version: BSVersion): Observable<BsArm64Progress> {
         return new Observable<BsArm64Progress>(obs => {
+            const progress = (p: BsArm64Progress) => obs.next(p);
             (async () => {
                 const versionPath = await this.localVersions.getVersionPath(version);
-                const release = await this.prepareRelease(msg => obs.next(msg));
-                await this.runInstaller(release.dir, ["install", this.quote(versionPath), ...this.prefixArgs()], msg => obs.next(msg));
-                await fs.writeJson(path.join(versionPath, RELEASE_FILE), release);
+                const runtime = await this.prepareRuntime(progress);
+                await installBsArm64Runtime(versionPath, {
+                    ...await this.environment(),
+                    runtimeDir: runtime.dir,
+                    manifest: runtime.manifest,
+                    mods: true,
+                    cacheDir: this.cacheDir(),
+                    // What bs-arm64.sh downloaded from Unity, if it ran on this device before
+                    reuseCacheDirs: [legacyBsArm64CacheDir()],
+                    download: requestServiceDownloader(this.request),
+                    run: spawnCommandRunner(),
+                    log: message => this.log(progress, message),
+                    warn: message => this.log(progress, `warning: ${message}`),
+                    onProgress: this.downloadProgress(progress),
+                });
+                await fs.writeJson(path.join(versionPath, RELEASE_FILE), { tag: runtime.tag, dir: runtime.dir } satisfies InstalledRelease);
                 await this.setWantsNative(versionPath, true);
-            })().then(() => obs.complete(), err => obs.error(err));
+            })().then(() => obs.complete(), err => obs.error(toBsArm64CustomError(err)));
         });
     }
 
     /**
      * Puts the x64 files back. Unless `keepChoice`, also remembers that the user wants this version
      * to run as x64; a fallback keeps the choice, so the version goes native again when it can.
+     * Needs nothing from the release, so it works offline.
      */
     public uninstall(version: BSVersion, { keepChoice = false } = {}): Observable<BsArm64Progress> {
         return new Observable<BsArm64Progress>(obs => {
+            const progress = (p: BsArm64Progress) => obs.next(p);
             (async () => {
                 const versionPath = await this.localVersions.getVersionPath(version);
                 if (!keepChoice) {
                     await this.setWantsNative(versionPath, false);
                 }
-                const installed = await this.readInstalledRelease(versionPath);
-                const dir = installed && await fs.pathExists(path.join(installed.dir, "bs-arm64.sh"))
-                    ? installed.dir
-                    : (await this.prepareRelease(msg => obs.next(msg))).dir;
-                await this.runInstaller(dir, ["uninstall", this.quote(versionPath), ...this.prefixArgs()], msg => obs.next(msg));
-            })().then(() => obs.complete(), err => obs.error(err));
+                if (!(await new BsArm64Instance(versionPath).isInstalled())) {
+                    this.log(progress, "the native ARM64 build isn't installed, nothing to restore");
+                    return;
+                }
+                await uninstallBsArm64Runtime(versionPath, {
+                    compatDataPath: this.linux.getCompatDataPath(),
+                    host: this.host,
+                    log: message => this.log(progress, message),
+                });
+            })().then(() => obs.complete(), err => obs.error(toBsArm64CustomError(err)));
         });
     }
 
     /**
      * Installing or updating BSIPA puts its x64 winhttp.dll and MonoMod.Core.dll back.
-     * Run the installer again so the instance gets the ARM64 ones.
+     * Install again so the instance gets the ARM64 ones.
      */
     public async reapplyAfterBsipaChange(version: BSVersion): Promise<void> {
         const versionPath = await this.localVersions.getVersionPath(version);
-        const release = await this.readInstalledRelease(versionPath);
-        const script = release && await this.scriptStatus(versionPath, release);
-        if (!script?.installed) {
+        if (!(await this.instanceState(versionPath)).installed) {
             return;
         }
         log.info("BSIPA changed in a native ARM64 instance, re-applying the ARM64 mod loader fixes");
@@ -357,37 +361,41 @@ export class BsArm64Service {
     }
 
     /**
-     * Gets a version ready to launch and returns the bs-arm64.sh that starts it natively, or
-     * undefined to start the x64 build. Never asks the user to do anything:
+     * Gets a version ready to launch and returns how to start it natively, or undefined to start
+     * the x64 build. Never asks the user to do anything:
      *  - native wanted (the default) and possible: installs (first launch), repairs (Proton updated)
      *    or updates (newer catalog release) the native build first, reporting BS_ARM64_PREPARING
      *  - native wanted but not possible now (no release for this Proton yet, ...) or the install
      *    failed: puts the x64 files back and reports BS_ARM64_FALLBACK. The choice is kept, so the
      *    next launch after the catalog supports this Proton is native again.
      *  - native not wanted: makes sure the x64 files are in place
+     * The FOVEATED_RENDERING launch mod turns foveated rendering on; without it, the game follows
+     * Beat Saber's Foveated Rendering switch in Steam.
      */
-    public async prepareLaunch(version: BSVersion, versionPath: string, onEvent: (event: BSLaunchEventData) => void): Promise<string | undefined> {
+    public async prepareLaunch(
+        version: BSVersion,
+        versionPath: string,
+        launchMods: LaunchMod[],
+        onEvent: (event: BSLaunchEventData) => void,
+    ): Promise<NativeLaunchPlan | undefined> {
         if (!this.isLinuxArm64()) {
             return undefined;
         }
-        const installed = await this.readInstalledRelease(versionPath);
         if (!(await this.wantsNative(versionPath))) {
-            if (installed) {
-                await this.restoreX64(version, versionPath);
-            }
+            await this.restoreX64(version, versionPath);
             return undefined;
         }
 
         const { unsupported, match } = await this.getAvailability(version);
         if (unsupported) {
             log.info(`Native ARM64 build not available (${unsupported}), launching the x64 build`);
-            if (installed) {
+            if (await this.hasInstallRecord(versionPath)) {
                 await this.fallBackToX64(version, versionPath, unsupported, onEvent);
             }
             return undefined;
         }
 
-        if (!(await this.isUpToDate(versionPath, installed, match))) {
+        if (!(await this.isUpToDate(versionPath, match))) {
             onEvent({ type: BSLaunchEvent.BS_ARM64_PREPARING });
             try {
                 await lastValueFrom(this.install(version), { defaultValue: undefined });
@@ -397,20 +405,47 @@ export class BsArm64Service {
                 return undefined;
             }
         }
-        return path.join((await this.readInstalledRelease(versionPath)).dir, "bs-arm64.sh");
+
+        try {
+            return await this.planLaunch(versionPath, launchMods);
+        } catch (error) {
+            log.error("Could not plan the native ARM64 launch, launching the x64 build", error);
+            await this.fallBackToX64(version, versionPath, toBsArm64CustomError(error).data ?? (error as Error)?.message, onEvent);
+            return undefined;
+        }
+    }
+
+    /** The command and environment that start the installed native build. */
+    private async planLaunch(versionPath: string, launchMods: LaunchMod[]): Promise<NativeLaunchPlan> {
+        const { protonPath, compatDataPath, steamRoot } = await this.environment();
+        const plan = await planNativeLaunch({
+            instancePath: versionPath,
+            protonPath,
+            compatDataPath,
+            steamRoot,
+            mods: true,
+            foveation: launchMods.includes(LaunchMods.FOVEATED_RENDERING) ? true : null,
+            baseEnv: this.env,
+            steamFiles: this.host,
+        });
+        if (this.flatpak) {
+            SANDBOX_ONLY_LAUNCH_ENV.forEach(key => delete plan.env[key]);
+        }
+        return plan;
     }
 
     /** Installed from the catalog's current release, set up for the selected Proton, with the mod fixes if BSIPA is there. */
-    private async isUpToDate(versionPath: string, installed: InstalledRelease | undefined, match: BsArm64ReleaseMatch): Promise<boolean> {
-        if (!installed || installed.tag !== match.release.tag || !(await fs.pathExists(path.join(installed.dir, "bs-arm64.sh")))) {
+    private async isUpToDate(versionPath: string, match: BsArm64ReleaseMatch): Promise<boolean> {
+        const installed = await this.readInstalledRelease(versionPath);
+        if (installed?.tag !== match.release.tag) {
             return false;
         }
-        const script = await this.scriptStatus(versionPath, installed).catch((): undefined => undefined);
-        if (!script?.installed || !script.ready) {
+        const state = await this.instanceState(versionPath);
+        if (!state.installed || !state.ready) {
             return false;
         }
-        // Installed with --no-mods by an older BSManager, and BSIPA is there now
-        return script.mods || !(await fs.pathExists(path.join(versionPath, BSIPA_INJECTOR)));
+        // Installed without the mod fixes by an older BSManager, and BSIPA is there now
+        return state.mods || !(await fs.pathExists(path.join(versionPath, BSIPA_INJECTOR)));
     }
 
     /** Starts this launch as x64 while the native build can't run; the user's choice stays native. */
@@ -421,18 +456,39 @@ export class BsArm64Service {
 
     /** Uninstalls the native build, so the x64 files are back. Nothing to do if it isn't installed. */
     private async restoreX64(version: BSVersion, versionPath: string): Promise<void> {
-        // The installer never touched the instance (e.g. the first install failed to download):
-        // uninstalling would only download the release again, which fails the same way offline
-        if (!(await fs.pathExists(path.join(versionPath, STATE_DIR)))) {
+        if (!(await this.hasInstallRecord(versionPath))) {
             return;
         }
         try {
             await lastValueFrom(this.uninstall(version, { keepChoice: true }), { defaultValue: undefined });
         } catch (error) {
-            if ((error as CustomError)?.data === BsArm64InstallerErrorCode.NOT_INSTALLED) {
-                return;
-            }
             throw CustomError.fromError(error as Error, BSLaunchError.BS_ARM64_RESTORE_FAILED);
+        }
+    }
+
+    private hasInstallRecord(versionPath: string): Promise<boolean> {
+        return fs.pathExists(path.join(versionPath, STATE_DIR));
+    }
+
+    /** The install record's view of the instance; all false if it can't be read. */
+    private async instanceState(versionPath: string): Promise<InstanceState> {
+        const notInstalled: InstanceState = { installed: false, mods: false, ready: false };
+        try {
+            // Cheap first: most instances (and every one off ARM64 Linux) have no install record
+            const instance = new BsArm64Instance(versionPath);
+            if (!(await instance.isInstalled())) {
+                return notInstalled;
+            }
+            const protonPath = this.linux.getProtonFolder();
+            if (!protonPath) {
+                // No Proton selected: installed, but not ready to launch
+                return { installed: true, mods: await instance.modsEnabled(), ready: false };
+            }
+            const status = await getBsArm64Status(versionPath, { protonPath, compatDataPath: this.linux.getCompatDataPath() });
+            return { installed: status.installed, mods: status.mods, ready: status.ready };
+        } catch (error) {
+            log.warn("Could not read the native ARM64 install record", versionPath, error);
+            return notInstalled;
         }
     }
 
@@ -453,8 +509,42 @@ export class BsArm64Service {
 
     // === Release === //
 
-    private releasesDir(): string {
+    /** Unpacked runtime releases and the Unity downloads: <BSManager cache>/bs-arm64 */
+    private cacheDir(): string {
         return path.join(this.installLocation.cachePath(), "bs-arm64");
+    }
+
+    /** Where Proton and the prefix are; in the Flatpak, the host for processes and Steam's files. */
+    private async environment(): Promise<Pick<BsArm64Environment, "protonPath" | "compatDataPath" | "steamRoot" | "host">> {
+        const protonPath = this.linux.getProtonFolder();
+        if (!protonPath) {
+            throw new BsArm64InstallError(BsArm64ErrorCode.PROTON_NOT_ARM64, "no Proton is selected");
+        }
+        return {
+            protonPath,
+            compatDataPath: this.linux.getCompatDataPath(),
+            steamRoot: await SteamService.getInstance().getSteamPath(),
+            host: this.host,
+        };
+    }
+
+    private log(progress: (p: BsArm64Progress) => void, message: string): void {
+        log.info("bs-arm64:", message);
+        progress({ log: message });
+    }
+
+    /** Download progress of the Unity packages, as a percentage of the current download. */
+    private downloadProgress(progress: (p: BsArm64Progress) => void): (step: FetchStep, done: number, total: number) => void {
+        let last: string | undefined;
+        return (step, done, total) => {
+            if (!total) { return; }
+            const percent = Math.min(100, Math.round((done / total) * 100));
+            const key = `${step}:${percent}`;
+            if (key !== last) {
+                last = key;
+                progress({ percent });
+            }
+        };
     }
 
     /**
@@ -535,42 +625,81 @@ export class BsArm64Service {
         return data;
     }
 
-    /** Newest catalog release for the selected Proton build, downloaded, verified and unpacked. */
-    private async prepareRelease(progress: (p: BsArm64Progress) => void): Promise<InstalledRelease> {
+    /**
+     * Newest catalog release for the selected Proton build, unpacked in the cache: downloaded from
+     * BSManager's releases, checked against the SHA-256 pinned in the catalog before it is
+     * unpacked, then against its own SHA256SUMS. An intact earlier download is used as it is.
+     */
+    private async prepareRuntime(progress: (p: BsArm64Progress) => void): Promise<PreparedRuntime> {
         const protonBuild = this.linux.getProtonBuild();
         const match = findBsArm64Release(await this.getCatalog({ refresh: true }), protonBuild);
-
         if (!match) {
             throw new CustomError(`No bs-arm64 release for ${protonBuild}`, BsArm64Error.NO_MATCHING_RELEASE, protonBuild);
         }
 
         const { release, asset } = match;
+        // build.sh packs the runtime into one directory named like the tarball
         const name = asset.artifact.slice(0, -".tar.gz".length);
-        const dir = path.join(this.releasesDir(), name);
-        if (await fs.pathExists(path.join(dir, "bs-arm64.sh"))) {
-            progress({ log: `Using ${name}` });
-            return { tag: release.tag, dir };
+        const dir = path.join(this.cacheDir(), name);
+        const cached = await this.readUnpackedRuntime(dir, release);
+        if (cached) {
+            this.log(progress, `Using ${name}`);
+            return { tag: release.tag, dir, manifest: cached };
         }
 
-        await fs.ensureDir(this.releasesDir());
-        const tarball = path.join(this.releasesDir(), asset.artifact);
-        progress({ log: `Downloading ${asset.artifact}` });
-        await lastValueFrom(this.request.downloadFile(bsArm64DownloadUrl(match, this.downloadRepository()), tarball).pipe(
-            tap(p => p.total && progress({ percent: Math.round((p.current / p.total) * 100) }))
-        ));
+        await fs.ensureDir(this.cacheDir());
+        const url = bsArm64DownloadUrl(match, this.downloadRepository());
+        const tarball = path.join(this.cacheDir(), `${asset.artifact}.${crypto.randomUUID()}.part`);
+        const staging = path.join(this.cacheDir(), `${name}.${crypto.randomUUID()}.tmp`);
+        try {
+            this.log(progress, `Downloading ${url}`);
+            await lastValueFrom(this.request.downloadFile(url, tarball).pipe(
+                tap(p => p.total && progress({ percent: Math.round((p.current / p.total) * 100) }))
+            )).catch(error => {
+                throw new CustomError(`Downloading ${url} failed: ${(error as Error)?.message ?? error}`,
+                    BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.DOWNLOAD_FAILED);
+            });
 
-        // Pinned in the catalog: only the reviewed file gets unpacked and run
-        const actual = await this.sha256(tarball);
-        if (actual !== asset.sha256) {
+            // Pinned in the catalog: only the reviewed file gets unpacked
+            if (await this.sha256(tarball) !== asset.sha256) {
+                throw new CustomError(`Checksum mismatch for ${asset.artifact}`, BsArm64Error.CHECKSUM_MISMATCH);
+            }
+            this.log(progress, "Checksum OK");
+
+            this.log(progress, `Unpacking into ${dir}`);
+            await extractTgz(createReadStream(tarball), staging).catch(error => {
+                throw incompleteRuntime(`${asset.artifact}: ${(error as Error).message}`);
+            });
+            const top = await fs.readdir(staging);
+            if (top.length !== 1 || top[0] !== name) {
+                throw incompleteRuntime(`${asset.artifact} does not contain just ${name}/`);
+            }
+            const manifest = await this.readUnpackedRuntime(path.join(staging, name), release);
+            if (!manifest) {
+                throw incompleteRuntime(`${asset.artifact}: runtime.json or SHA256SUMS doesn't match its files`);
+            }
+            await fs.remove(dir);
+            await fs.move(path.join(staging, name), dir);
+            return { tag: release.tag, dir, manifest };
+        } finally {
             await fs.remove(tarball);
-            throw new CustomError(`Checksum mismatch for ${asset.artifact}`, BsArm64Error.CHECKSUM_MISMATCH);
+            await fs.remove(staging);
         }
-        progress({ log: "Checksum OK" });
+    }
 
-        progress({ log: `Unpacking into ${this.releasesDir()}` });
-        await this.run(`tar -xzf ${this.quote(tarball)} -C ${this.quote(this.releasesDir())}`, line => progress({ log: line }));
-        await fs.remove(tarball);
-        return { tag: release.tag, dir };
+    /** runtime.json of an unpacked release, if it is this release and every file matches SHA256SUMS; else null. */
+    private async readUnpackedRuntime(dir: string, release: BsArm64Release): Promise<RuntimeManifest | null> {
+        try {
+            const manifest = await readRuntimeManifest(dir);
+            const bad = await verifyRuntimeChecksums(dir);
+            if (manifest.version !== release.version || bad.length) {
+                log.warn(`Native ARM64 runtime in ${dir} is not ${release.tag} or was changed`, bad);
+                return null;
+            }
+            return manifest;
+        } catch {
+            return null; // not there (yet), or no runtime.json / SHA256SUMS
+        }
     }
 
     private sha256(file: string): Promise<string> {
@@ -583,86 +712,13 @@ export class BsArm64Service {
         });
     }
 
-    // === Installer === //
-
-    private prefixArgs(): string[] {
-        return ["--prefix", this.quote(this.linux.getCompatDataPath()), "--proton", this.quote(this.linux.getProtonFolder())];
-    }
-
-    /**
-     * Runs bs-arm64.sh with --json: its log lines and download progress go to `progress`, and a
-     * failure carries the installer's stable error code (BsArm64InstallerErrorCode) as `data`.
-     * Returns the `result` the command printed, if any.
-     */
-    private async runInstaller(dir: string, args: string[], progress: (p: BsArm64Progress) => void): Promise<BsArm64InstallerResult | undefined> {
-        let failure: { code: string; message: string } | undefined;
-        let result: BsArm64InstallerResult | undefined;
-        try {
-            await this.run(`bash ${this.quote(path.join(dir, "bs-arm64.sh"))} ${[...args, "--json"].join(" ")}`, (line, isError) => {
-                const event = isError ? { type: "log" as const, message: line } : parseBsArm64InstallerLine(line);
-                switch (event.type) {
-                    case "progress": progress({ percent: event.percent }); break;
-                    case "error": failure = event; progress({ log: `error: ${event.message}` }); break;
-                    case "result": result = event; break;
-                    case "warning": progress({ log: `warning: ${event.message}` }); break;
-                    default: progress({ log: event.message });
-                }
-            });
-            return result;
-        } catch (error) {
-            throw new CustomError(failure?.message ?? (error as Error)?.message, BsArm64Error.INSTALLER_FAILED, failure?.code);
-        }
-    }
-
-    /** The installer's view of the instance; undefined if the release has no `status` (0.3.x and older). */
-    private async scriptStatus(versionPath: string, release: InstalledRelease): Promise<BsArm64ScriptStatus | undefined> {
-        if (!(await fs.pathExists(path.join(release.dir, "bs_arm64")))) {
-            return undefined;
-        }
-        const result = await this.runInstaller(release.dir, ["status", this.quote(versionPath), ...this.prefixArgs()], () => {});
-        if (typeof result?.installed !== "boolean") {
-            return undefined;
-        }
-        return { installed: result.installed, mods: result.mods === true, ready: result.ready === true };
-    }
-
-    /** Runs a command, passing each complete output line to `onLine`. Rejects on a non-zero exit. */
-    private run(command: string, onLine: (line: string, isError: boolean) => void): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const child = bsmSpawn(command, {
-                log: BsmShellLog.Command,
-                flatpak: { host: IS_FLATPAK },
-            });
-            let lastError = "";
-            const reader = (isError: boolean) => lineReader(line => {
-                if (isError) {
-                    log.warn("bs-arm64:", line);
-                    lastError = line;
-                } else {
-                    log.info("bs-arm64:", line);
-                }
-                onLine(line, isError);
-            });
-            const stdout = reader(false);
-            const stderr = reader(true);
-            child.stdout?.on("data", d => stdout.push(d));
-            child.stderr?.on("data", d => stderr.push(d));
-            child.once("error", reject);
-            child.once("close", code => {
-                stdout.flush();
-                stderr.flush();
-                return code === 0 ? resolve() : reject(new Error(lastError || `exit code ${code}`));
-            });
-        });
-    }
-
     // === State === //
 
-    private async readInstalledRelease(versionPath: string): Promise<InstalledRelease | undefined> {
+    private readInstalledRelease(versionPath: string): Promise<InstalledRelease | undefined> {
         return fs.readJson(path.join(versionPath, RELEASE_FILE)).catch((): undefined => undefined);
     }
+}
 
-    private quote(value: string): string {
-        return `'${value.replaceAll("'", `'"'"'`)}'`;
-    }
+function incompleteRuntime(message: string): CustomError {
+    return new CustomError(message, BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.ARTIFACT_MISSING);
 }

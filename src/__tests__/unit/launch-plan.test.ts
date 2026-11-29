@@ -1,6 +1,7 @@
 import path from "path";
 import { LaunchContext, LaunchPlan, LaunchRequest, planLaunch, planPrefixCommand, withLaunchToken } from "main/services/bs-launcher/launch-plan";
-import { ProtonConfig } from "main/services/bs-launcher/game-runtime";
+import { ProtonConfig, shellQuote } from "main/services/bs-launcher/game-runtime";
+import { buildNativeLaunchEnv, NativeLaunchPlan } from "main/services/bs-arm64/bs-arm64-launch";
 import { BSM_LAUNCH_TOKEN_ENV } from "main/helpers/os.helpers";
 import { LaunchOption } from "shared/models/bs-launch";
 
@@ -27,6 +28,19 @@ const PROTON_ENV = {
     SteamEnv: "1",
     OXR_NO_TEXTURE_SOURCE_ALPHA: "1",
 };
+
+// What BsArm64Service.prepareLaunch hands over for a native ARM64 instance (planNativeLaunch)
+const REAPER = `${PROTON.steamPath}/steamrtarm64/reaper`;
+const NATIVE_ENV = buildNativeLaunchEnv({
+    instancePath: GAME_FOLDER, compatDataPath: PROTON.compatDataPath, steamRoot: PROTON.steamPath,
+    mods: true, foveation: false, baseEnv: { DISPLAY: ":1" }, uid: 1000,
+});
+function nativePlan(overrides: Partial<NativeLaunchPlan> = {}): NativeLaunchPlan {
+    const wrapper = [REAPER, "SteamLaunch", "AppId=620980", "--"];
+    const command = ["/proton/proton", "run", EXE];
+    return { wrapper, command, argv: [...wrapper, ...command], env: NATIVE_ENV, cwd: GAME_FOLDER, mods: true, foveation: false, ...overrides };
+}
+const NATIVE_COMMAND = `${REAPER} SteamLaunch AppId=620980 -- /proton/proton run "${EXE}"`;
 
 type Machine = { platform: NodeJS.Platform; flatpak?: boolean; proton?: ProtonConfig };
 
@@ -138,27 +152,38 @@ describe("planLaunch", () => {
             },
         },
         {
-            name: "Linux, a native ARM64 instance starts through its bs-arm64.sh with only the user's choices",
-            machine: { platform: "linux" },
-            request: { ...request({ launchMods: ["fpfc", "proton_logs"] }), bsArm64LaunchScript: "/cache/bs-arm64/bs-arm64.sh" },
+            name: "Linux, a native ARM64 instance starts as its launch plan says, with the user's launch mods",
+            machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
+            request: { ...request({ launchMods: ["fpfc", "proton_logs"] }), bsArm64Launch: nativePlan() },
             plan: {
-                cmdlet: `bash "/cache/bs-arm64/bs-arm64.sh" launch "${GAME_FOLDER}" --prefix "/bsm/compatdata" --proton "/proton" --`,
+                cmdlet: NATIVE_COMMAND,
                 args: ["fpfc", "-vrmode", "None"],
                 env: {
-                    ...BASE_ENV, ...STEAM_IDS, ...FPFC_ENV,
+                    ...BASE_ENV, ...STEAM_IDS, ...NATIVE_ENV, ...FPFC_ENV,
                     PROTON_LOG: "1",
                     PROTON_LOG_DIR: path.join(GAME_FOLDER, "Logs"),
                 },
             },
         },
         {
-            name: "Linux, foveated rendering on a native ARM64 instance asks bs-arm64.sh for it",
+            name: "Linux, the user's %command% wraps the whole native ARM64 command, reaper included",
             machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
-            request: { ...request({ launchMods: ["foveated_rendering"] }), bsArm64LaunchScript: "/cache/bs-arm64/bs-arm64.sh" },
+            request: { ...request({ command: "DXVK_HUD=1 gamemoderun %command% --extra" }), bsArm64Launch: nativePlan() },
             plan: {
-                cmdlet: `bash "/cache/bs-arm64/bs-arm64.sh" launch "${GAME_FOLDER}" --prefix "/bsm/compatdata" --proton "/proton" --foveation --`,
+                cmdlet: "gamemoderun",
+                args: [`${NATIVE_COMMAND} --extra`],
+                env: { ...BASE_ENV, ...STEAM_IDS, ...NATIVE_ENV, DXVK_HUD: "1" },
+            },
+        },
+        {
+            name: "Linux, a native ARM64 instance without Steam's reaper runs Proton directly",
+            machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
+            request: { ...request({ launchMods: ["foveated_rendering"] }), bsArm64Launch: nativePlan({ wrapper: [], foveation: true }) },
+            plan: {
+                cmdlet: `/proton/proton run "${EXE}"`,
                 args: [],
-                env: { ...BASE_ENV, ...STEAM_IDS },
+                // Foveated rendering comes from the plan (planNativeLaunch's foveation), not from the x64 runtime's variables
+                env: { ...BASE_ENV, ...STEAM_IDS, ...NATIVE_ENV },
             },
         },
         {
@@ -198,6 +223,12 @@ describe("planLaunch", () => {
                 ...Object.keys(STEAM_IDS), ...Object.keys(PROTON_ENV), ...Object.keys(FPFC_ENV),
                 "PROTON_LOG", "PROTON_LOG_DIR", "OXR_PARALLEL_VIEWS", "DXVK_HUD", "MANGOHUD",
             ],
+        },
+        {
+            name: "native ARM64 launch",
+            machine: { platform: "linux", flatpak: true },
+            request: { ...request({ launchMods: ["proton_logs"] }), bsArm64Launch: nativePlan() },
+            forwarded: [...new Set([...Object.keys(STEAM_IDS), ...Object.keys(NATIVE_ENV), "PROTON_LOG", "PROTON_LOG_DIR"])],
         },
         {
             name: "Oculus launch",
@@ -243,6 +274,16 @@ describe("planLaunch", () => {
 
         await expect(planLaunch(request({}), failing)).rejects.toThrow("Proton folder not set");
         await expect(planLaunch(request({}), { ...failing, getProtonConfig: undefined })).rejects.toThrow("Proton configuration is required");
+    });
+});
+
+describe("shellQuote", () => {
+    it("leaves plain words alone and double-quotes the rest for bash", () => {
+        expect(shellQuote("AppId=620980")).toBe("AppId=620980");
+        expect(shellQuote("/home/player/.steam/steam/steamrtarm64/reaper")).toBe("/home/player/.steam/steam/steamrtarm64/reaper");
+        expect(shellQuote("/games/Beat Saber/Beat Saber.exe")).toBe('"/games/Beat Saber/Beat Saber.exe"');
+        expect(shellQuote('/x/a "$HOME" `id` \\b')).toBe('"/x/a \\"\\$HOME\\" \\`id\\` \\\\b"');
+        expect(shellQuote("")).toBe('""');
     });
 });
 

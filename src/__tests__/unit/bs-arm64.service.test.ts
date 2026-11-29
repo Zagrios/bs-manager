@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import fs from "fs-extra";
 import {
     BsArm64Service,
@@ -9,12 +9,16 @@ import {
     findBsArm64Release,
     isBsArm64Catalog,
     isGitHubRepository,
-    lineReader,
-    parseBsArm64InstallerLine,
     pickArm64ProtonFolder,
+    toBsArm64CustomError,
 } from "main/services/bs-arm64.service";
-import { bsmSpawn } from "main/helpers/os.helpers";
-import { Observable } from "rxjs";
+import { BsArm64Error as BsArm64InstallError, BsArm64ErrorCode } from "main/services/bs-arm64/bs-arm64-error";
+import { localHostAccess } from "main/services/bs-arm64/host-access";
+import { NativeLaunchPlan } from "main/services/bs-arm64/bs-arm64-launch";
+import { spawnCommandRunner } from "main/services/bs-arm64/command-runner";
+import { SteamService } from "main/services/steam.service";
+import { BsModsManagerService } from "main/services/mods/bs-mods-manager.service";
+import { lastValueFrom, Observable } from "rxjs";
 import { BSVersion } from "shared/bs-version.interface";
 import { BSLaunchEvent, BSLaunchEventData, BSLaunchWarning } from "shared/models/bs-launch";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -27,9 +31,13 @@ import {
     BsArm64Release,
     BsArm64Unsupported,
 } from "shared/models/bs-arm64/bs-arm64.model";
+import { BsArm64Device, gnuTgz, read, write } from "../bs-arm64-fixture";
 
 jest.mock("electron", () => ({ app: { getPath: () => "", getVersion: () => "0.0.0" } }));
-jest.mock("main/helpers/os.helpers", () => ({ ...jest.requireActual("main/helpers/os.helpers"), bsmSpawn: jest.fn() }));
+jest.mock("main/services/bs-arm64/command-runner", () => ({
+    ...jest.requireActual("main/services/bs-arm64/command-runner"),
+    spawnCommandRunner: jest.fn(),
+}));
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock("main/services/bs-local-version.service", () => ({ BSLocalVersionService: { getInstance: jest.fn() } }));
 jest.mock("main/services/installation-location.service", () => ({ InstallationLocationService: { getInstance: jest.fn() } }));
@@ -246,76 +254,268 @@ describe("getCatalog", () => {
     });
 });
 
-describe("parseBsArm64InstallerLine", () => {
-    it("reads the installer's --json lines", () => {
-        expect(parseBsArm64InstallerLine('{"type": "log", "message": "x"}')).toEqual({ type: "log", message: "x" });
-        expect(parseBsArm64InstallerLine('{"type": "warning", "message": "w"}')).toEqual({ type: "warning", message: "w" });
-        expect(parseBsArm64InstallerLine('{"type": "progress", "percent": 42}')).toEqual({ type: "progress", percent: 42 });
-        expect(parseBsArm64InstallerLine('{"type": "error", "code": "PREFIX_BUSY", "message": "busy"}'))
-            .toEqual({ type: "error", code: "PREFIX_BUSY", message: "busy" });
-        expect(parseBsArm64InstallerLine('{"type": "result", "api": 1, "installed": true, "mods": false, "ready": true}'))
-            .toMatchObject({ type: "result", installed: true, mods: false, ready: true });
-    });
-
-    it("treats anything else as a log line", () => {
-        expect(parseBsArm64InstallerLine("==> done")).toEqual({ type: "log", message: "==> done" });
-        expect(parseBsArm64InstallerLine('{"type": "progress"}')).toEqual({ type: "log", message: '{"type": "progress"}' });
-        expect(parseBsArm64InstallerLine("[1, 2]")).toEqual({ type: "log", message: "[1, 2]" });
-    });
-});
-
-describe("lineReader", () => {
-    it("joins lines that arrive in several chunks and drops empty ones", () => {
-        const lines: string[] = [];
-        const reader = lineReader(line => lines.push(line));
-        reader.push('{"type": "lo');
-        reader.push('g", "message": "a"}\n\nb\r\nc');
-        expect(lines).toEqual(['{"type": "log", "message": "a"}', "b"]);
-        reader.flush();
-        expect(lines).toEqual(['{"type": "log", "message": "a"}', "b", "c"]);
-    });
-});
-
-describe("runInstaller", () => {
-    // A child process that prints `stdout` and exits with `code`
-    function fakeChild(stdout: string[], code: number) {
-        const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
-        setImmediate(() => {
-            stdout.forEach(chunk => child.stdout.emit("data", Buffer.from(chunk)));
-            child.emit("close", code);
-        });
-        return child;
-    }
-
-    const runInstaller = (args: string[], progress: (p: BsArm64Progress) => void) => {
-        (BsArm64Service as unknown as { instance?: BsArm64Service }).instance = undefined;
-        const s = BsArm64Service.getInstance() as unknown as {
-            runInstaller(dir: string, args: string[], progress: (p: BsArm64Progress) => void): Promise<unknown>;
-        };
-        return s.runInstaller("/r", args, progress);
-    };
-
-    afterEach(() => jest.mocked(bsmSpawn).mockReset());
-
-    it("passes --json, forwards log lines and progress, and returns the result", async () => {
-        jest.mocked(bsmSpawn).mockImplementation(() => fakeChild([
-            '{"type": "log", "message": "fetching"}\n{"type": "progress", "percent": 50}\n',
-            '{"type": "warning", "message": "w"}\n{"type": "result", "installed": true}\n',
-        ], 0) as never);
-        const progress = jest.fn();
-        await expect(runInstaller(["install", "'/i'"], progress)).resolves.toMatchObject({ type: "result", installed: true });
-        expect(jest.mocked(bsmSpawn).mock.calls[0][0]).toBe("bash '/r/bs-arm64.sh' install '/i' --json");
-        expect(progress.mock.calls.map(c => c[0])).toEqual([{ log: "fetching" }, { percent: 50 }, { log: "warning: w" }]);
-    });
-
-    it("fails with the installer's error code", async () => {
-        jest.mocked(bsmSpawn).mockImplementation(() => fakeChild([
-            '{"type": "error", "code": "PREFIX_BUSY", "message": "Windows programs are still running"}\n',
-        ], 1) as never);
-        await expect(runInstaller(["install"], () => {})).rejects.toMatchObject({
+describe("toBsArm64CustomError", () => {
+    it("shows the installer's errors with their translated message", () => {
+        const error = toBsArm64CustomError(new BsArm64InstallError(BsArm64ErrorCode.PREFIX_BUSY, "still running in /c/pfx: Beat Saber.exe"));
+        expect(error).toMatchObject({
             code: BsArm64Error.INSTALLER_FAILED,
             data: BsArm64InstallerErrorCode.PREFIX_BUSY,
-            message: "Windows programs are still running",
+            message: "still running in /c/pfx: Beat Saber.exe",
+        });
+    });
+
+    it("keeps BSManager's own errors and wraps anything else", () => {
+        const own = new CustomError("checksum", BsArm64Error.CHECKSUM_MISMATCH);
+        expect(toBsArm64CustomError(own)).toBe(own);
+        expect(toBsArm64CustomError(new Error("EACCES"))).toMatchObject({ code: BsArm64Error.INSTALLER_FAILED, data: undefined, message: "EACCES" });
+    });
+
+    it("has a translated message for every installer error code", () => {
+        expect(Object.values(BsArm64ErrorCode).sort()).toEqual(Object.values(BsArm64InstallerErrorCode).sort());
+    });
+});
+
+describe("install / uninstall", () => {
+    const VERSION = { BSVersion: "1.44.1" } as BSVersion;
+    const NAME = "bs-arm64-0.5.0-proton-11.0-3";
+    const URL = `https://github.com/Zagrios/bs-manager/releases/download/bs-arm64-v0.5.0/${NAME}.tar.gz`;
+
+    let device: BsArm64Device;
+    let service: BsArm64Service;
+    let internals: Record<string, unknown>;
+    let downloads: string[];
+    let tarball: Buffer;
+    let downloadFails: boolean;
+
+    const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
+    const unpacked = () => path.join(device.cache, NAME);
+
+    /** The tarball build.sh package makes from the runtime files, with extra members */
+    const releaseTarball = (extra: Parameters<typeof gnuTgz>[0] = []) => {
+        const files = fs.readdirSync(device.runtime).sort();
+        const sums = files.map(f => `${sha256(read(path.join(device.runtime, f)))}  ${f}\n`).join("");
+        return gnuTgz([
+            { name: `${NAME}/`, type: "5" },
+            ...files.map(f => ({ name: `${NAME}/${f}`, data: read(path.join(device.runtime, f)) })),
+            { name: `${NAME}/SHA256SUMS`, data: sums },
+            ...extra,
+        ]);
+    };
+
+    /** The catalog pins the tarball's SHA-256 (or another) */
+    const useCatalog = (sha = sha256(tarball)) => {
+        const entry = release("0.5.0", { "proton-11.0-3": { artifact: `${NAME}.tar.gz`, sha256: sha } });
+        internals.request = {
+            getJSON: jest.fn(async () => ({ data: [entry], headers: {} })),
+            downloadFile: (url: string, dest: string) => new Observable(obs => {
+                downloads.push(url);
+                if (downloadFails) {
+                    obs.error(new Error("offline"));
+                    return;
+                }
+                fs.writeFile(dest, tarball).then(() => {
+                    obs.next({ current: tarball.length, total: tarball.length });
+                    obs.complete();
+                }, e => obs.error(e));
+            }),
+        };
+    };
+
+    const install = () => lastValueFrom(service.install(VERSION), { defaultValue: undefined });
+    const uninstall = (keepChoice = false) => lastValueFrom(service.uninstall(VERSION, { keepChoice }), { defaultValue: undefined });
+    const choice = () => fs.readJson(device.inInstance(".bsm-arm64.json")).catch((): undefined => undefined);
+    const cacheLeftovers = () => fs.readdirSync(device.cache).filter(f => f.endsWith(".part") || f.endsWith(".tmp"));
+
+    beforeEach(() => {
+        device = new BsArm64Device();
+        downloads = [];
+        downloadFails = false;
+        // The runtime as BSManager downloads it, not pre-unpacked
+        tarball = releaseTarball();
+
+        (BsArm64Service as unknown as { instance?: BsArm64Service }).instance = undefined;
+        service = BsArm64Service.getInstance();
+        internals = service as unknown as Record<string, unknown>;
+        internals.linux = {
+            isArm64Wine: () => true,
+            getProtonBuild: () => "proton-11.0-3-arm64",
+            getProtonFolder: () => device.proton,
+            getCompatDataPath: () => device.prefix,
+        };
+        internals.localVersions = { getVersionPath: async () => device.instance };
+        internals.env = {};
+        internals.host = localHostAccess(device.proc);
+        jest.spyOn(service as any, "cacheDir").mockReturnValue(device.cache);
+        jest.spyOn(service as any, "isLinuxArm64").mockReturnValue(true);
+        jest.mocked(SteamService.getInstance).mockReturnValue({ getSteamPath: async () => device.steam } as never);
+        jest.mocked(spawnCommandRunner).mockReturnValue(device.run);
+        useCatalog();
+    });
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        device.cleanup();
+    });
+
+    it("downloads the release from BSManager's repository, checks it, unpacks it and installs it", async () => {
+        await install();
+        const progress: BsArm64Progress[] = [];
+        await new Promise<void>((resolve, reject) => {
+            service.install(VERSION).subscribe({ next: p => progress.push(p), error: reject, complete: resolve });
+        });
+
+        expect(downloads).toEqual([URL]);
+        expect(read(device.inInstance("Beat Saber.exe")).toString()).toBe("ARM64 unity WindowsPlayer.exe");
+        expect(read(device.inInstance("dxgi.dll")).toString()).toBe("new artifact dxgi.dll");
+        expect(await fs.readJson(device.inInstance(".bs-arm64/bsm-release.json"))).toEqual({ tag: "bs-arm64-v0.5.0", dir: unpacked() });
+        expect(await choice()).toEqual({ native: true });
+        expect(read(path.join(unpacked(), "runtime.json")).toString()).toBe(read(path.join(device.runtime, "runtime.json")).toString());
+        expect(cacheLeftovers()).toEqual([]);
+        // The second install used the unpacked runtime
+        expect(progress.map(p => p.log)).toContain(`Using ${NAME}`);
+        expect(device.commands.map(c => path.basename(c.file))).toEqual(["wine", "wineserver", "wine", "wineserver"]);
+    });
+
+    it("downloads again when the unpacked runtime was changed", async () => {
+        await install();
+        write(path.join(unpacked(), "dxgi.dll"), "tampered");
+        await install();
+        expect(downloads).toEqual([URL, URL]);
+        expect(read(path.join(unpacked(), "dxgi.dll")).toString()).toBe("new artifact dxgi.dll");
+    });
+
+    it("refuses a tarball whose SHA-256 isn't the catalog's, before unpacking it", async () => {
+        useCatalog("0".repeat(64));
+        await expect(install()).rejects.toMatchObject({ code: BsArm64Error.CHECKSUM_MISMATCH });
+        expect(fs.existsSync(unpacked())).toBe(false);
+        expect(cacheLeftovers()).toEqual([]);
+        expect(read(device.inInstance("Beat Saber.exe")).toString()).toBe(device.originals["Beat Saber.exe"]);
+    });
+
+    it.each([
+        ["a link", [{ name: `${NAME}/evil`, type: "2" as const, linkName: "/etc/passwd" }]],
+        ["a file outside its directory", [{ name: "bs-arm64-0.5.0-other/x.dll", data: "x" }]],
+        ["a file SHA256SUMS doesn't match", [{ name: `${NAME}/SHA256SUMS`, data: `${"0".repeat(64)}  dxgi.dll\n` }]],
+    ])("refuses a pinned tarball with %s", async (_what, extra) => {
+        tarball = releaseTarball(extra);
+        useCatalog();
+        await expect(install()).rejects.toMatchObject({ code: BsArm64Error.INSTALLER_FAILED, data: BsArm64InstallerErrorCode.ARTIFACT_MISSING });
+        expect(fs.existsSync(unpacked())).toBe(false);
+        expect(cacheLeftovers()).toEqual([]);
+    });
+
+    it("reports a failed download with its code", async () => {
+        downloadFails = true;
+        await expect(install()).rejects.toMatchObject({ code: BsArm64Error.INSTALLER_FAILED, data: BsArm64InstallerErrorCode.DOWNLOAD_FAILED });
+        expect(cacheLeftovers()).toEqual([]);
+    });
+
+    it("downloads from the developer's repository when BSM_BS_ARM64_REPOSITORY is set", async () => {
+        internals.env = { BSM_BS_ARM64_REPOSITORY: "yutamago/bs-manager" };
+        await install();
+        expect(downloads).toEqual([URL.replace("Zagrios/", "yutamago/")]);
+    });
+
+    it("reports the installer's errors with their code", async () => {
+        write(device.inInstance("Beat Saber_Data/globalgamemanagers"), "\u00006000.1.0f1\u0000 1.46.0_1");
+        await expect(install()).rejects.toMatchObject({ code: BsArm64Error.INSTALLER_FAILED, data: BsArm64InstallerErrorCode.UNSUPPORTED_ENGINE });
+    });
+
+    it("says there is no release for an unsupported Proton", async () => {
+        (internals.linux as Record<string, unknown>).getProtonBuild = () => "proton-12.0-1-arm64";
+        await expect(install()).rejects.toMatchObject({ code: BsArm64Error.NO_MATCHING_RELEASE, data: "proton-12.0-1-arm64" });
+    });
+
+    it("uninstalls offline and remembers the x64 choice", async () => {
+        await install();
+        downloadFails = true;
+        await uninstall();
+        expect(read(device.inInstance("Beat Saber.exe")).toString()).toBe(device.originals["Beat Saber.exe"]);
+        expect(fs.existsSync(device.inInstance(".bs-arm64"))).toBe(false);
+        expect(await choice()).toEqual({ native: false });
+        expect(downloads).toEqual([URL]);
+    });
+
+    it("only records the choice when switching off a version that isn't installed", async () => {
+        await uninstall();
+        expect(await choice()).toEqual({ native: false });
+        await uninstall(true);
+        expect(read(device.inInstance("Beat Saber.exe")).toString()).toBe(device.originals["Beat Saber.exe"]);
+    });
+
+    it("reports the instance's state", async () => {
+        jest.mocked(BsModsManagerService.getInstance).mockReturnValue({ getBsipaVersion: async () => "4.3.7" } as never);
+        expect(await service.getStatus(VERSION)).toMatchObject({ installed: false, ready: false, native: true, installedRelease: undefined });
+        await install();
+        expect(await service.getStatus(VERSION)).toMatchObject({
+            installed: true, mods: true, ready: true, native: true, installedRelease: "bs-arm64-v0.5.0",
+            protonVersion: "proton-11.0-3-arm64", supportedVersions: ["1.44.1"], bsipaVersion: "4.3.7",
+        });
+        device.setProton("proton-11.0-3b");
+        expect(await service.getStatus(VERSION)).toMatchObject({ installed: true, ready: false });
+    });
+
+    describe("launch", () => {
+        const prepare = (launchMods: string[] = [], events: BSLaunchEventData[] = []) =>
+            service.prepareLaunch(VERSION, device.instance, launchMods as never, e => events.push(e));
+
+        it("installs on the first launch and starts the game under Steam's reaper", async () => {
+            const events: BSLaunchEventData[] = [];
+            const plan = await prepare([], events);
+            expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
+            expect(plan.wrapper).toEqual([path.join(device.steam, "steamrtarm64/reaper"), "SteamLaunch", "AppId=620980", "--"]);
+            expect(plan.command).toEqual([path.join(device.proton, "proton"), "run", device.inInstance("Beat Saber.exe")]);
+            expect(plan.env).toMatchObject({
+                WINEDLLPATH: path.join(device.prefix, "pfx/drive_c/bs-arm64"),
+                STEAM_COMPAT_DATA_PATH: device.prefix,
+                STEAM_COMPAT_CLIENT_INSTALL_PATH: device.steam,
+                DISPLAY: ":0",
+            });
+            expect(plan.foveation).toBe(false);
+            // Ready now: the next launch starts right away
+            const again: BSLaunchEventData[] = [];
+            await prepare([], again);
+            expect(again).toEqual([]);
+            expect(downloads).toEqual([URL]);
+        });
+
+        it("turns foveated rendering on with the launch mod, else follows Steam's switch", async () => {
+            expect((await prepare(["foveated_rendering"])).foveation).toBe(true);
+            expect((await prepare()).foveation).toBe(false);
+            device.setFoveation(true);
+            expect((await prepare()).foveation).toBe(true);
+        });
+
+        it("leaves the display variables to the host session in the Flatpak", async () => {
+            internals.flatpak = true;
+            internals.env = { DISPLAY: ":99.0", XDG_RUNTIME_DIR: "/run/user/1000" };
+            const { env } = await prepare();
+            expect(env.DISPLAY).toBeUndefined();
+            expect(env.XDG_RUNTIME_DIR).toBeUndefined();
+            expect(env.WINEDLLPATH).toBeDefined();
+        });
+
+        it("repairs the prefix runtime after a Proton update", async () => {
+            await install();
+            device.setProton("proton-11.0-3b");
+            (internals.linux as Record<string, unknown>).getProtonBuild = () => "proton-11.0-3b-arm64";
+            const entry = release("0.5.0", { "proton-11.0-3b": { artifact: `${NAME}.tar.gz`, sha256: sha256(tarball) } });
+            (internals.request as Record<string, unknown>).getJSON = jest.fn(async () => ({ data: [entry], headers: {} }));
+            internals.catalog = undefined;
+            const events: BSLaunchEventData[] = [];
+            expect((await prepare([], events)).command[0]).toBe(path.join(device.proton, "proton"));
+            expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
+        });
+
+        it("launches x64 when the install fails, with the reason", async () => {
+            downloadFails = true;
+            const events: BSLaunchEventData[] = [];
+            await expect(prepare([], events)).resolves.toBeUndefined();
+            expect(events).toEqual([
+                { type: BSLaunchEvent.BS_ARM64_PREPARING },
+                { type: BSLaunchWarning.BS_ARM64_FALLBACK, data: BsArm64InstallerErrorCode.DOWNLOAD_FAILED },
+            ]);
+            expect(read(device.inInstance("Beat Saber.exe")).toString()).toBe(device.originals["Beat Saber.exe"]);
         });
     });
 });
@@ -327,7 +527,8 @@ describe("prepareLaunch", () => {
     let root: string;
     let instance: string;
     let releaseDir: string;
-    let script: { installed: boolean; mods: boolean; ready: boolean } | undefined;
+    let state: { installed: boolean; mods: boolean; ready: boolean };
+    let planFails: boolean;
     let installFails: boolean;
     let events: BSLaunchEventData[];
     let service: BsArm64Service;
@@ -336,16 +537,21 @@ describe("prepareLaunch", () => {
 
     const releaseFile = () => path.join(instance, ".bs-arm64", "bsm-release.json");
     const choice = () => fs.readJson(path.join(instance, ".bsm-arm64.json")).catch((): undefined => undefined);
-    const installedAs = (tag: string) => fs.outputJson(releaseFile(), { tag, dir: releaseDir });
-    const prepare = () => service.prepareLaunch(VERSION, instance, e => events.push(e));
+    const installedAs = async (tag: string) => {
+        await fs.outputJson(releaseFile(), { tag, dir: releaseDir });
+        state = { installed: true, mods: true, ready: true };
+    };
+    const prepare = () => service.prepareLaunch(VERSION, instance, [], e => events.push(e));
+    // What planNativeLaunch returns, here without a real install
+    const PLAN = { wrapper: [], command: ["/proton/proton", "run", "Beat Saber.exe"] } as unknown as NativeLaunchPlan;
 
     beforeEach(async () => {
         root = await fs.mkdtemp(path.join(os.tmpdir(), "bsm-arm64-"));
         instance = path.join(root, "instance");
-        releaseDir = path.join(root, "bs-arm64-v0.4.1-proton-11.0-2c");
-        await fs.outputFile(path.join(releaseDir, "bs-arm64.sh"), "");
+        releaseDir = path.join(root, "bs-arm64-0.4.1-proton-11.0-2c");
         await fs.ensureDir(instance);
-        script = { installed: true, mods: true, ready: true };
+        state = { installed: false, mods: false, ready: false };
+        planFails = false;
         installFails = false;
         events = [];
 
@@ -355,22 +561,24 @@ describe("prepareLaunch", () => {
         internals.linux = { isArm64Wine: () => true, getProtonBuild: () => "proton-11.0-2c-arm64" };
         internals.catalog = { releases: [v041], time: Date.now() };
         jest.spyOn(service as any, "isLinuxArm64").mockReturnValue(true);
-        jest.spyOn(service as any, "scriptStatus").mockImplementation(async () => script);
-        // What install and uninstall leave behind, without running bs-arm64.sh
+        jest.spyOn(service as any, "instanceState").mockImplementation(async () => state);
+        jest.spyOn(service as any, "planLaunch").mockImplementation(async () => {
+            if (planFails) { throw new BsArm64InstallError(BsArm64ErrorCode.PROTON_CHANGED, "Proton changed"); }
+            return PLAN;
+        });
+        // What install and uninstall leave behind, without installing anything
         install = jest.spyOn(service, "install").mockImplementation(() => new Observable(obs => {
             (async () => {
                 if (installFails) { throw new CustomError("download failed", BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.DOWNLOAD_FAILED); }
                 await installedAs("bs-arm64-v0.4.1");
                 await fs.writeJson(path.join(instance, ".bsm-arm64.json"), { native: true });
-                script = { installed: true, mods: true, ready: true };
+                state = { installed: true, mods: true, ready: true };
             })().then(() => obs.complete(), e => obs.error(e));
         }));
         uninstall = jest.spyOn(service, "uninstall").mockImplementation((_v, { keepChoice = false } = {}) => new Observable(obs => {
             (async () => {
-                if (!(await fs.pathExists(releaseFile()))) {
-                    throw new CustomError("not installed", BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.NOT_INSTALLED);
-                }
                 await fs.remove(path.join(instance, ".bs-arm64"));
+                state = { installed: false, mods: false, ready: false };
                 if (!keepChoice) { await fs.writeJson(path.join(instance, ".bsm-arm64.json"), { native: false }); }
             })().then(() => obs.complete(), e => obs.error(e));
         }));
@@ -383,28 +591,28 @@ describe("prepareLaunch", () => {
 
     it("launches an up-to-date native instance as it is", async () => {
         await installedAs("bs-arm64-v0.4.1");
-        await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
+        await expect(prepare()).resolves.toBe(PLAN);
         expect(install).not.toHaveBeenCalled();
         expect(events).toEqual([]);
     });
 
     it("repairs the native build after a Proton update, then launches it", async () => {
         await installedAs("bs-arm64-v0.4.1");
-        script = { installed: true, mods: true, ready: false };
-        await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
+        state = { installed: true, mods: true, ready: false };
+        await expect(prepare()).resolves.toBe(PLAN);
         expect(install).toHaveBeenCalledTimes(1);
         expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
     });
 
     it("updates to the catalog's newer release", async () => {
         await installedAs("bs-arm64-v0.4.0");
-        await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
+        await expect(prepare()).resolves.toBe(PLAN);
         expect(install).toHaveBeenCalledTimes(1);
     });
 
     it("adds the mod fixes when BSIPA is installed in an instance installed without them", async () => {
         await installedAs("bs-arm64-v0.4.1");
-        script = { installed: true, mods: false, ready: true };
+        state = { installed: true, mods: false, ready: true };
         await fs.outputFile(path.join(instance, "Beat Saber_Data", "Managed", "IPA.Injector.dll"), "");
         await prepare();
         expect(install).toHaveBeenCalledTimes(1);
@@ -424,7 +632,7 @@ describe("prepareLaunch", () => {
             releases: [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") }), v041], time: Date.now(),
         };
         events = [];
-        await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
+        await expect(prepare()).resolves.toBe(PLAN);
         expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
     });
 
@@ -443,8 +651,16 @@ describe("prepareLaunch", () => {
         installFails = true;
         await expect(prepare()).resolves.toBeUndefined();
         expect(events.map(e => e.type)).toEqual([BSLaunchEvent.BS_ARM64_PREPARING, BSLaunchWarning.BS_ARM64_FALLBACK]);
-        // Nothing to restore, so no uninstall that would try to download the release again
+        // The install never touched the instance: nothing to restore
         expect(uninstall).not.toHaveBeenCalled();
+    });
+
+    it("launches x64 when the native launch can't be planned", async () => {
+        await installedAs("bs-arm64-v0.4.1");
+        planFails = true;
+        await expect(prepare()).resolves.toBeUndefined();
+        expect(events).toEqual([{ type: BSLaunchWarning.BS_ARM64_FALLBACK, data: BsArm64InstallerErrorCode.PROTON_CHANGED }]);
+        expect(uninstall).toHaveBeenCalledWith(VERSION, { keepChoice: true });
     });
 
     it("puts the x64 files back when the user chose x64", async () => {
@@ -455,12 +671,12 @@ describe("prepareLaunch", () => {
     });
 
     it("installs the native build on the first launch of a supported version", async () => {
-        await expect(prepare()).resolves.toBe(path.join(releaseDir, "bs-arm64.sh"));
+        await expect(prepare()).resolves.toBe(PLAN);
         expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
     });
 
     it("launches an unsupported version as x64 without a word", async () => {
-        await expect(service.prepareLaunch({ BSVersion: "1.46.0" } as BSVersion, instance, e => events.push(e))).resolves.toBeUndefined();
+        await expect(service.prepareLaunch({ BSVersion: "1.46.0" } as BSVersion, instance, [], e => events.push(e))).resolves.toBeUndefined();
         expect(install).not.toHaveBeenCalled();
         expect(uninstall).not.toHaveBeenCalled();
         expect(events).toEqual([]);

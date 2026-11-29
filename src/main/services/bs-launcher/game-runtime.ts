@@ -1,6 +1,7 @@
 import path from "path";
 import { BS_APP_ID } from "main/constants";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
+import type { NativeLaunchPlan } from "../bs-arm64";
 
 export type ProtonConfig = {
     protonPath: string;
@@ -13,7 +14,7 @@ export type ProtonConfig = {
 
 export interface GameRuntime {
     readonly supportsElevation: boolean;
-    runCommand(exePath: string, launchMods?: LaunchMod[]): string;
+    runCommand(exePath: string): string;
     prefixCommand(exePath: string): string;
     gameEnv(launchMods: LaunchMod[], gameFolder: string): Record<string, string>;
     prefixEnv(): Record<string, string>;
@@ -39,7 +40,7 @@ function launchModsEnv(launchMods: LaunchMod[], gameFolder: string): Record<stri
 }
 
 // Valve's eye-tracked foveated rendering for the x64 build on the Steam Frame, as Steam sets it up.
-// Native ARM64 instances get it from bs-arm64.sh (--foveation) instead.
+// Native ARM64 instances get it from their launch plan (planNativeLaunch's foveation) instead.
 const FOVEATED_RENDERING_ENV = {
     FDM_DEBUG: "enable",
     VK_INSTANCE_LAYERS: "VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection",
@@ -75,20 +76,26 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
     };
 }
 
+// Arguments bash passes on as they are
+const PLAIN_SHELL_WORD = /^[\w@%+=:,./-]+$/;
+
+/** One argument for the bash command line the launch runs; quoted like BSManager's other paths. */
+export function shellQuote(arg: string): string {
+    return PLAIN_SHELL_WORD.test(arg) ? arg : `"${arg.replace(/["\\$`]/g, "\\$&")}"`;
+}
+
 /**
- * A native ARM64 instance (bs-arm64): the installed release's bs-arm64.sh starts the game and sets
- * everything it needs itself (Proton and Steam variables, foveated rendering, Steam's reaper).
- * BSManager only passes on what the user picked. It runs in the foreground, so the game is tracked
- * as usual.
+ * A native ARM64 instance (externals/bs-arm64): started as its launch plan (planNativeLaunch) says,
+ * Steam's reaper running `proton run "<instance>/Beat Saber.exe"`, with the environment the ARM64
+ * build needs (Proton and Steam variables, the prefix runtime, foveated rendering) and what the
+ * user picked in BSManager's launch mods. A user's %command% wraps all of it. It runs in the
+ * foreground, so the game is tracked as usual.
  */
-export function bsArm64Runtime(config: ProtonConfig, launchScript: string): GameRuntime {
+export function bsArm64Runtime(config: ProtonConfig, plan: NativeLaunchPlan): GameRuntime {
     return {
         ...protonRuntime(config),
-        // Without --foveation, bs-arm64.sh follows Steam's Foveated Rendering switch for Beat Saber
-        runCommand: (exePath, launchMods = []) => `bash "${launchScript}" launch "${path.dirname(exePath)}"`
-            + ` --prefix "${config.compatDataPath}" --proton "${path.dirname(config.protonPath)}"`
-            + `${launchMods.includes(LaunchMods.FOVEATED_RENDERING) ? " --foveation" : ""} --`,
-        gameEnv: launchModsEnv,
+        runCommand: () => [...plan.wrapper, ...plan.command].map(shellQuote).join(" "),
+        gameEnv: (launchMods, gameFolder) => ({ ...plan.env, ...launchModsEnv(launchMods, gameFolder) }),
     };
 }
 
@@ -99,7 +106,7 @@ export type GameRuntimeFacts = {
 
 export async function resolveGameRuntime(
     { platform, getProtonConfig }: GameRuntimeFacts,
-    bsArm64LaunchScript?: string
+    bsArm64Launch?: NativeLaunchPlan
 ): Promise<GameRuntime> {
     if (platform !== "linux") {
         return windowsNativeRuntime;
@@ -108,5 +115,5 @@ export async function resolveGameRuntime(
         throw new Error("A Proton configuration is required to run Beat Saber on Linux");
     }
     const config = await getProtonConfig();
-    return bsArm64LaunchScript ? bsArm64Runtime(config, bsArm64LaunchScript) : protonRuntime(config);
+    return bsArm64Launch ? bsArm64Runtime(config, bsArm64Launch) : protonRuntime(config);
 }

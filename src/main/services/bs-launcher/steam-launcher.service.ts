@@ -291,11 +291,11 @@ export class SteamLauncherService implements StoreLauncherInterface{
             }
 
             // Native ARM64 build (Steam Frame): installed, repaired or updated now if needed
-            const bsArm64LaunchScript = this.ports.session.platform === "linux"
-                ? await this.ports.bsArm64.prepareLaunch(launchOptions.version, bsFolderPath, event => obs.next(event))
+            const bsArm64Launch = this.ports.session.platform === "linux"
+                ? await this.ports.bsArm64.prepareLaunch(launchOptions.version, bsFolderPath, launchOptions.launchMods ?? [], event => obs.next(event))
                 : undefined;
             const plan = await planLaunch(
-                { store: "steam", launchOptions, gameFolder: bsFolderPath, bsArm64LaunchScript },
+                { store: "steam", launchOptions, gameFolder: bsFolderPath, bsArm64Launch },
                 launchContext(this.ports, async () => this.ports.linux.getProtonConfig(
                     await steam.getSteamPath(), { createCompatData: true }
                 ))

@@ -76,7 +76,7 @@ export interface BsArm64Status {
 }
 
 export interface BsArm64Progress {
-    // Output line of the download or installer, for the log view
+    // Log line of the download or install, for the details view
     log?: string;
     // Download progress, 0-100
     percent?: number;
@@ -89,7 +89,10 @@ export enum BsArm64Error {
     INSTALLER_FAILED = "BS_ARM64_INSTALLER_FAILED",
 }
 
-/** The installer's stable error codes (bs-arm64 install/bs_arm64/errors.py), shown as translated messages. */
+/**
+ * The native ARM64 installer's error codes (BsArm64ErrorCode of main/services/bs-arm64, the same as
+ * bs-arm64's errors.py), shown as translated messages.
+ */
 export enum BsArm64InstallerErrorCode {
     NOT_AN_INSTANCE = "NOT_AN_INSTANCE",
     NOT_INSTALLED = "NOT_INSTALLED",
