@@ -34,7 +34,7 @@ Beat Saber.exe (Unity ARM64 WindowsPlayer.exe)
 ### Unity ARM64 player
 
 Downloaded from Unity's CDN (`UnitySetup-Windows-Mono-Support-for-Editor-6000.0.40f1.pkg`, the macOS
-target-support package). [`unity_pkg.py`](../install/bs_arm64/unity_pkg.py) streams it and keeps four
+target-support package). BSManager ([`unity-pkg.ts`](../../../src/main/services/bs-arm64/unity-pkg.ts)) streams it and keeps four
 files: `WindowsPlayer.exe` (→ `Beat Saber.exe`), `UnityPlayer.dll`, `UnityCrashHandler64.exe` and
 `mono-2.0-bdwgc.dll`. The ARM64 player looks up native plugins in `Beat Saber_Data/Plugins/ARM64/`.
 
@@ -62,7 +62,7 @@ loads. `STEAMAPI_ARM64_LOG=1` logs init and the interface mapping to stderr.
 ### OpenXR
 
 **UnityOpenXR.dll.** Unity's OpenXR package (1.14.3, the version the game ships) has an ARM64 build
-only for UWP. [`openxr_patch.py`](../install/bs_arm64/openxr_patch.py) rewrites three imports so it
+only for UWP. [`openxr-patch.ts`](../../../src/main/services/bs-arm64/openxr-patch.ts) rewrites three imports so it
 loads in a desktop process. It loads `openxr_loader.dll` by bare name, so a copy sits next to the exe.
 
 **openxr_loader.dll.** Khronos publishes no desktop ARM64 loader, so we build 1.1.45 (the game's
@@ -107,12 +107,12 @@ the prefix's shared runtime untouched.
 
 ## Mods (BSIPA)
 
-BSIPA works once two of its pieces are replaced; the installer does this when it finds BSIPA:
+BSIPA works once two of its pieces are replaced; BSManager's install does this when it finds BSIPA:
 
 - **Doorstop (`winhttp.dll`)**, BSIPA's injector, is x64 only. We build its source for ARM64
-  ([src/doorstop](../src/doorstop)). `launch` sets `WINEDLLOVERRIDES=winhttp=n,b` so it's used.
+  ([src/doorstop](../src/doorstop)). A native launch sets `WINEDLLOVERRIDES=winhttp=n,b` so it's used.
 - **MonoMod.Core** 1.3.3 (in BSIPA 4.3.7) has no Windows ARM64 ABI, so Harmony can't patch anything.
-  The installer swaps in unmodified upstream 1.3.4 ([UPSTREAM #1](UPSTREAM.md#1-monomod-no-default-abi-on-windows-arm64)).
+  The install swaps in unmodified upstream 1.3.4 ([UPSTREAM #1](UPSTREAM.md#1-monomod-no-default-abi-on-windows-arm64)).
 
 BSIPA refuses to load if a file named `*steam*` of 350 KB or more is in the game folder or
 `Beat Saber_Data/Plugins` (its anti-piracy check). So `lsteamclient_a64.dll` lives in the prefix
@@ -120,18 +120,18 @@ BSIPA refuses to load if a file named `*steam*` of 350 KB or more is in the game
 
 ## Wine prefix and launch environment
 
-The installer ([install/bs_arm64](../install/bs_arm64)) adds `C:\bs-arm64` to the prefix: the two
+BSManager's install ([`bs-arm64-prefix.ts`](../../../src/main/services/bs-arm64/bs-arm64-prefix.ts)) adds `C:\bs-arm64` to the prefix: the two
 Wine builtins, symlinks to Proton's unix halves, the OpenXR runtime JSON, and `proton-version`, the
 Proton build the halves must match. It sets the registry value `ActiveRuntimeARM64` to that JSON.
 The full list is in [INSTALL](INSTALL.md#what-install-changes).
 
-`launch` adds `WINEDLLPATH=<prefix>/pfx/drive_c/bs-arm64` and the foveation variables (below) to the
+A native launch ([`bs-arm64-launch.ts`](../../../src/main/services/bs-arm64/bs-arm64-launch.ts)) adds `WINEDLLPATH=<prefix>/pfx/drive_c/bs-arm64` and the foveation variables (below) to the
 usual Proton and Steam variables, and starts Proton under Steam's `reaper`, as Steam does: that's how
 Steam knows a VR game is running. Without it, the Frame's non-VR frame limiter applies.
 
 The Windows halves of lsteamclient and wineopenxr must match Proton's unix halves exactly, so
-`launch` refuses to start if Proton was updated after install. Rebuild for the new Proton and
-reinstall.
+the launch plan refuses (`PROTON_CHANGED`) if Proton was updated after install. Rebuild for the new
+Proton and reinstall.
 
 ## Foveated rendering: Valve's fdm_injection
 
@@ -141,6 +141,6 @@ for ARM64 as for x64). With a game's Foveated Rendering switch on, Steam turns i
 `FDM_DEBUG=enable` and `VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection`; without
 them the layer stays inactive.
 
-`bs-arm64.sh launch` does the same, following Beat Saber's switch (`FDMEnable` in Steam's
-`localconfig.vdf`); `--foveation` / `--no-foveation` override it. `FDM_DEBUG` also takes a preset:
+A native launch does the same, following Beat Saber's switch (`FDMEnable` in Steam's
+`localconfig.vdf`); the launch request's `foveation` option overrides it. `FDM_DEBUG` also takes a preset:
 `enable,lo`, `enable,med`, `enable,hi` (strongest).

@@ -10,7 +10,7 @@ source except what the build downloads from upstream.
 | Path | Origin | License |
 |---|---|---|
 | `src/steam-api/*` | original; generates code from Steamworks SDK headers **at build time**, taken from the Proton checkout | MIT |
-| `tools/*`, `install/*`, `tests/*`, `build.sh` | original | MIT |
+| `tools/*`, `build.sh` | original | MIT |
 | `src/monoposixhelper/glib.h`, `config.h` | original shim | MIT |
 | `patches/openxr-loader/*` | changes to the Khronos OpenXR-SDK | Apache-2.0 (upstream) |
 | `patches/dxvk/*` | changes to DXVK | zlib (upstream) |
@@ -56,7 +56,11 @@ release.
 | Unity Windows ARM64 player (`WindowsPlayer.exe`, `UnityPlayer.dll`, `UnityCrashHandler64.exe`, `mono-2.0-bdwgc.dll`) | Unity's download CDN | Unity runtime binaries: the Unity licence lets them ship inside a game built by a Unity licensee, not on their own |
 | `UnityOpenXR.dll` (ARM64) | Unity package registry, com.unity.xr.openxr 1.14.3 | Unity Companion License; patched locally |
 
-`install/bs-arm64.sh fetch` downloads and patches these on the user's machine.
+BSManager ([`unity-fetch.ts`](../../../src/main/services/bs-arm64/unity-fetch.ts)) downloads and patches these on the user's machine.
+
+BSManager's installer for the runtime ([`src/main/services/bs-arm64`]({S})) is a TypeScript port of
+bs-arm64's MIT-licensed Python installer and keeps its copyright notice; as part of BSManager it is
+distributed under BSManager's GPL-3.0.
 
 ## The game
 

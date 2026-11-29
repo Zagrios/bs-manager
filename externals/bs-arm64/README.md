@@ -32,6 +32,7 @@ Each build works only with the Proton versions in `PROTON_TAGS`, because `lsteam
 ## Docs
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): every component, and why it's needed
+- [docs/INSTALL.md](docs/INSTALL.md): what BSManager's install changes, and how it launches the game
 - [docs/BUILD.md](docs/BUILD.md): building, releases, keeping in sync with Proton
 - [docs/UPSTREAM.md](docs/UPSTREAM.md): bugs in other projects worked around here
 - [docs/LEGAL.md](docs/LEGAL.md): licenses, and what may or may not be redistributed
