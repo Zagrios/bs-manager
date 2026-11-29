@@ -17,8 +17,8 @@
 #                                      steam-api openxr-loader dxvk monoposixhelper doorstop monomod
 #                                      liv-bridge wine-runtime
 #        (default: all, in that order)
-#        ./build.sh package        release tarball of out/ + installer + licenses into dist/
-#                                  (version: $BS_ARM64_VERSION, else `git describe --tags`)
+#        ./build.sh package        runtime tarball of out/ + licenses into dist/, and its catalog
+#                                  entry for BSManager (version: $BS_ARM64_VERSION, else "dev")
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
@@ -186,7 +186,8 @@ step_wineopenxr() {
     log "wineopenxr_a64.dll"
     local src=$PROTON/wineopenxr o=$OBJ/wineopenxr flags
     mkdir -p "$o"
-    flags="$(wine_pe_flags "$src") -DWINE_NO_LONG_TYPES"
+    # Built like Proton's own wineopenxr/Makefile.in (without -DWINE_NO_LONG_TYPES since 11.0-3)
+    flags="$(wine_pe_flags "$src")"
     for f in openxr_loader.c loader_thunks.c; do
         # shellcheck disable=SC2086
         $CC -c $flags "$src/$f" -o "$o/$f.o"
@@ -324,20 +325,20 @@ with zipfile.ZipFile(sys.argv[1]) as package:
 PY
 }
 
-# The DLLs a release ships; the installer needs all of them.
+# The DLLs a release ships; BSManager installs all of them.
 RELEASE_DLLS=(lsteamclient_a64.dll wineopenxr_a64.dll steam_api64.dll openxr_loader.dll dxgi.dll d3d11.dll
               MonoPosixHelper.dll winhttp.dll MonoMod.Core.dll LIV_Bridge.dll
               ucrtbs64.dll vcruntime140.dll msvcp140.dll)
 
-# Release tarball in dist/: the DLLs, the installer, docs, the upstream
-# licenses, and SOURCES.md (where the corresponding source is, for the LGPL parts).
+# Runtime tarball in dist/: the DLLs, runtime.json (what BSManager needs to install them), the
+# upstream licenses and SOURCES.md (where the corresponding source is, for the LGPL parts). Nothing
+# in it runs on the host: BSManager installs and launches it. Also writes the release's entry for
+# BSManager's catalog (assets/jsons/bs-arm64-releases.json), with the tarball's SHA-256.
 step_package() {
-    local version=${BS_ARM64_VERSION:-$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)}
+    local version=${BS_ARM64_VERSION:-dev}
     local name=bs-arm64-$version-$PROTON_TAG dist=$ROOT/dist
-    local stage=$dist/$name repo=${BS_ARM64_REPO_URL:-https://github.com/DaVarga/bs-arm64}
-    local bs_range="${BS_VERSIONS%% *}–${BS_VERSIONS##* }"
+    local stage=$dist/$name repo=${BS_ARM64_REPO_URL:-https://github.com/Zagrios/bs-manager}
     log "package $name"
-    # The manifest points every tested Proton version at the tarball named after PROTON_TAG
     case " $PROTON_TAGS " in *" $PROTON_TAG "*) ;; *) echo "PROTON_TAGS must include PROTON_TAG ($PROTON_TAG)" >&2; exit 1 ;; esac
     local f
     for f in "${RELEASE_DLLS[@]}"; do
@@ -361,15 +362,31 @@ PY
         { echo "steam_api64.dll must stay below 350 KB (BSIPA anti-piracy heuristic)" >&2; exit 1; }
     python3 "$ROOT/src/wine-runtime/verify.py" "$OUT"
 
-    rm -rf "${stage:?}" "$dist/$name.tar.gz" "$dist/$name.tar.gz.sha256"
+    rm -rf "${stage:?}" "$dist/$name.tar.gz" "$dist/$name.tar.gz.sha256" "$dist/catalog-entry.json"
     mkdir -p "$stage/licenses"
     for f in "${RELEASE_DLLS[@]}"; do cp "$OUT/$f" "$stage/"; done
-    cp "$ROOT/install/bs-arm64.sh" "$ROOT/versions.env" "$ROOT/LICENSE" "$ROOT/README.md" "$stage/"
-    # The installer (install/bs_arm64, standard library only); VERSION is what `--version` prints
-    cp -r "$ROOT/install/bs_arm64" "$stage/"
-    rm -rf "$stage/bs_arm64/__pycache__"
-    echo "$version" > "$stage/VERSION"
-    cp -r "$ROOT/docs" "$stage/"
+    cp "$ROOT/LICENSE" "$stage/"
+
+    # What BSManager needs to install this runtime, from versions.env
+    PROTON_TAG=$PROTON_TAG PROTON_TAGS=$PROTON_TAGS UNITY_VERSION=$UNITY_VERSION UNITY_CHANGESET=$UNITY_CHANGESET \
+    UNITY_OPENXR_VERSION=$UNITY_OPENXR_VERSION MONOMOD_CORE_VERSION=$MONOMOD_CORE_VERSION \
+    MONOMOD_CORE_MATCH=$MONOMOD_CORE_MATCH BS_VERSIONS=$BS_VERSIONS BSIPA_VERSIONS=$BSIPA_VERSIONS \
+    python3 - "$version" "${RELEASE_DLLS[@]}" > "$stage/runtime.json" <<'PY'
+import json, os, sys
+env = os.environ
+print(json.dumps({
+    "format": 1,
+    "version": sys.argv[1],
+    "protonTag": env["PROTON_TAG"],
+    "protonVersions": env["PROTON_TAGS"].split(),
+    "unity": {"version": env["UNITY_VERSION"], "changeset": env["UNITY_CHANGESET"],
+              "openxrVersion": env["UNITY_OPENXR_VERSION"]},
+    "monomodCore": {"version": env["MONOMOD_CORE_VERSION"], "replaces": env["MONOMOD_CORE_MATCH"]},
+    "bsVersions": env["BS_VERSIONS"].split(),
+    "bsipaVersions": env["BSIPA_VERSIONS"].split(),
+    "dlls": sys.argv[2:],
+}, indent=2))
+PY
 
     local l=$stage/licenses
     cp "$PROTON/LICENSE" "$l/Proton-LICENSE"
@@ -388,18 +405,19 @@ PY
     cp "$DEPS/monomod-core-$MONOMOD_CORE_VERSION/LICENSE" "$l/MonoMod-LICENSE"
     cp "$TC/LICENSE.TXT" "$l/llvm-mingw-LICENSE.TXT"
 
-    local rev
+    local rev source
     rev=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)
+    source=$repo/tree/$rev/externals/bs-arm64
     cat > "$stage/SOURCES.md" <<EOF
 # Corresponding source
 
-The native binaries in this release were built by \`build.sh\` from these exact sources.
-MonoMod.Core is the unmodified DLL from its pinned upstream NuGet package. Each upstream
-license is in \`licenses/\`; this project's own code is MIT (\`LICENSE\`).
+The native binaries in this release were built by \`externals/bs-arm64/build.sh\` of BSManager
+from these exact sources. MonoMod.Core is the unmodified DLL from its pinned upstream NuGet package.
+Each upstream license is in \`licenses/\`; the bs-arm64 code itself is MIT (\`LICENSE\`).
 
 | Component | Source |
 |---|---|
-| bs-arm64 (build script, patches, steam_api64, LIV_Bridge stub, installer) | $repo/tree/$rev |
+| bs-arm64 (build script, patches, steam_api64, Doorstop port, LIV_Bridge stub) | $source |
 | Proton $PROTON_TAG (lsteamclient, wineopenxr, Steamworks SDK headers) | https://github.com/ValveSoftware/Proton/tree/$PROTON_TAG |
 | Wine, Proton's fork (private C++ runtime, winecrt0, headers, widl, winebuild; patches/wine includes upstream $WINE_CXX_EH_FIX) | https://github.com/ValveSoftware/wine/tree/$WINE_COMMIT |
 | musl (statically linked into the private Wine runtime) | https://github.com/ValveSoftware/wine/tree/$WINE_COMMIT/libs/musl |
@@ -420,79 +438,20 @@ EOF
     tar -C "$dist" --owner=0 --group=0 --numeric-owner --sort=name -czf "$dist/$name.tar.gz" "$name"
     (cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 
-    # Read by BSManager: which Proton and Beat Saber versions this release was tested with
-    python3 - "$version" "$PROTON_TAG" "$PROTON_TAGS" "$UNITY_VERSION" "$BS_VERSIONS" "$BSIPA_VERSIONS" > "$dist/bs-arm64-manifest.json" <<'PY'
-import json, sys
-version, proton, proton_versions, unity, bs, bsipa = sys.argv[1:]
-# One build: every Proton version it works with installs the tarball named after PROTON_TAG
-artifacts = {tag: {"artifact": f"bs-arm64-{version}-{proton}.tar.gz"} for tag in proton_versions.split()}
-print(json.dumps({"version": version, "proton": proton, "protonVersions": artifacts,
-                  "unityVersions": unity.split(), "bsVersions": bs.split(), "bsipaVersions": bsipa.split()},
-                 indent=2))
+    # The release's entry for BSManager's catalog (assets/jsons/bs-arm64-releases.json): every
+    # tested Proton version installs this tarball, pinned to its SHA-256
+    PROTON_TAGS=$PROTON_TAGS BS_VERSIONS=$BS_VERSIONS BSIPA_VERSIONS=$BSIPA_VERSIONS \
+    python3 - "$version" "$name.tar.gz" "$(cut -d' ' -f1 "$dist/$name.tar.gz.sha256")" > "$dist/catalog-entry.json" <<'PY'
+import json, os, sys
+version, artifact, sha256 = sys.argv[1:]
+print(json.dumps({
+    "version": version,
+    "tag": f"bs-arm64-v{version}",
+    "protonVersions": {tag: {"artifact": artifact, "sha256": sha256} for tag in os.environ["PROTON_TAGS"].split()},
+    "bsVersions": os.environ["BS_VERSIONS"].split(),
+    "bsipaVersions": os.environ["BSIPA_VERSIONS"].split(),
+}, indent=4))
 PY
-    local proton_list
-    proton_list=$(printf '`%s`, ' $PROTON_TAGS)
-    proton_list=${proton_list%, }
-
-    cat > "$dist/RELEASE_NOTES.md" <<EOF
-Runs Beat Saber **$bs_range** as a native Windows ARM64 program under ARM64 Proton (tested on the
-Steam Frame) instead of emulating the x64 build with FEX.
-
-## Works with
-
-| | |
-|---|---|
-| Proton | Steam's "Proton 11.0 (ARM64)", tested versions only: $proton_list |
-| Beat Saber | **$bs_range** (Unity $UNITY_VERSION), e.g. a BSManager instance; the installer refuses other Unity engines |
-| VR | SteamVR (OpenXR) |
-| Mods | 1.41.1 and later: BSIPA 4.3.7 with Harmony mods (tested: SiraUtil, BSML, SongCore, BS Utils, CustomSabersLite, HitScoreVisualizer). BeatMods has no mods for 1.40.9–1.40.13. |
-
-Check your Proton version before installing; it must print one of these (with an \`-arm64\` suffix):
-
-\`\`\`sh
-cut -d' ' -f2 ~/.steam/steam/steamapps/common/"Proton 11.0 (ARM64)"/version
-\`\`\`
-
-The installer refuses any other Proton version, because the Steam and OpenXR libraries talk directly to
-that Proton's own libraries. When Steam updates Proton to a version not listed here, wait for a
-release that lists it. GE-Proton isn't supported.
-
-## Install
-
-Easiest: the **ARM64 tab** of the Steam Frame BSManager fork
-(https://github.com/DaVarga/bs-manager) installs this release for you. By hand:
-
-Work on a **copy** of your instance (BSManager can duplicate instances).
-
-\`\`\`sh
-tar xf $name.tar.gz && cd $name
-./bs-arm64.sh install ~/.local/share/BSManager/BSInstances/<copy>   # also downloads the Unity player etc.
-./bs-arm64.sh launch  ~/.local/share/BSManager/BSInstances/<copy>
-./bs-arm64.sh uninstall ~/.local/share/BSManager/BSInstances/<copy> # restores the x64 files
-\`\`\`
-
-For a bug report, paste the output of \`./bs-arm64.sh doctor <instance>\`.
-
-Without mod support: \`install --no-mods\` (engine only), or \`launch --no-mods\` to start one
-time without mods. If you (re)install BSIPA afterwards, run \`install\` again. See \`docs/INSTALL.md\` for every file it
-touches.
-
-## Known issues
-
-- If the headset goes into standby while SiraUtil restarts the XR session at startup, the game stays
-  on a black screen. Keep the headset on while the game starts.
-- Burst code runs as managed code (no ARM64 Burst library). LIV capture isn't available.
-
-## Not included
-
-The Unity ARM64 player and Unity's OpenXR plugin aren't redistributable. The
-installer downloads them from their official sources. The fixed, private Wine C++ runtime is included
-and installs beside the ARM64 game; no Microsoft runtime download or BSM changes are needed.
-Corresponding source for the binaries:
-\`SOURCES.md\`, built from $repo/tree/$rev.
-
-Unofficial project, not affiliated with Beat Games or Valve.
-EOF
     ls -la "$dist"
 }
 

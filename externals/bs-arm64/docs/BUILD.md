@@ -43,7 +43,7 @@ On Ubuntu, `needrestart` can block an unattended `apt` behind an interactive pro
 | `doorstop` | BSIPA's Doorstop + generated ARM64 winhttp stubs → `winhttp.dll` |
 | `monomod` | download and verify the pinned upstream MonoMod.Core 1.3.4 NuGet package → unmodified `MonoMod.Core.dll` (net452) |
 | `liv-bridge` | `src/liv-bridge/liv_bridge.c` → `LIV_Bridge.dll` (stub for the game's LIV SDK) |
-| `package` | not part of the default run: release tarball in `dist/` (see below) |
+| `package` | not part of the default run: runtime tarball and catalog entry in `dist/` (see below) |
 
 A full build from scratch takes about 15–20 minutes, mostly Wine's header generation and DXVK.
 
@@ -60,75 +60,47 @@ with one or more Proton versions (`PROTON_TAGS`). Only versions tested on the St
 `PROTON_TAGS`.
 
 `./build.sh package` checks that every DLL is pure ARM64 (and `steam_api64.dll` below 350 KB), then
-writes `dist/bs-arm64-<version>-<PROTON_TAG>.tar.gz` plus its `.sha256` and
-`dist/bs-arm64-manifest.json`, whose `protonVersions` points every tested Proton version at that
-tarball. `PROTON_TAGS` must include `PROTON_TAG`. BSManager 1.6.0-frame.5 and older don't read
-`protonVersions`; they only find a tarball named after the user's own Proton version. The tarball holds the DLLs,
-the installer (`bs-arm64.sh`, `bs_arm64/`, `VERSION`) with `versions.env`, the docs, `SHA256SUMS`, the upstream licenses in
-`licenses/`, and `SOURCES.md`, which names the exact upstream sources (the LGPL source offer). The
-version is `$BS_ARM64_VERSION`, or else `git describe --tags`.
+writes into `dist/`:
 
-The manifest lists what the release was tested with, from `versions.env`: the Proton versions
-(`PROTON_TAGS`), the Unity engines (`UNITY_VERSION`), the Beat Saber versions (`BS_VERSIONS`) and the
-BSIPA versions (`BSIPA_VERSIONS`). BSManager offers the ARM64 tab only for those Beat Saber versions,
-and mod support only for those BSIPA versions:
+- `bs-arm64-<version>-<PROTON_TAG>.tar.gz` and its `.sha256`. The tarball holds the DLLs,
+  `runtime.json`, `SHA256SUMS`, this code's `LICENSE`, the upstream licenses in `licenses/`, and
+  `SOURCES.md`, which names the exact upstream sources (the LGPL source offer). Nothing in it runs
+  on the host: BSManager installs the DLLs and launches the game.
+- `catalog-entry.json`: the release's entry for BSManager's catalog,
+  `assets/jsons/bs-arm64-releases.json`. Every tested Proton version points at the tarball, pinned to
+  its SHA-256, with the tested Beat Saber and BSIPA versions.
+
+The version is `$BS_ARM64_VERSION`, or else `dev`.
+
+`runtime.json` tells BSManager what it needs to install the DLLs, from `versions.env`:
 
 ```json
 {
-  "version": "v0.3.2",
-  "proton": "proton-11.0-2c",
-  "protonVersions": {
-    "proton-11.0-2c": {"artifact": "bs-arm64-v0.3.2-proton-11.0-2c.tar.gz"},
-    "proton-11.0-2e": {"artifact": "bs-arm64-v0.3.2-proton-11.0-2c.tar.gz"}
-  },
-  "unityVersions": ["6000.0.40f1"],
-  "bsVersions": ["1.40.9", "1.40.10", "…", "1.44.1"],
-  "bsipaVersions": ["4.3.7"]
+  "format": 1,
+  "version": "0.5.0",
+  "protonTag": "proton-11.0-3",
+  "protonVersions": ["proton-11.0-3"],
+  "unity": {"version": "6000.0.40f1", "changeset": "157d81624ddf", "openxrVersion": "1.14.3"},
+  "monomodCore": {"version": "1.3.4", "replaces": "1\\.3\\.3(-alpha\\.dev)?\\+aa4a84749"},
+  "bsVersions": ["1.40.9", "…", "1.44.1"],
+  "bsipaVersions": ["4.3.7"],
+  "dlls": ["lsteamclient_a64.dll", "…"]
 }
 ```
 
-| Field | Meaning |
-|---|---|
-| `proton` | The Proton version the DLLs are built against (`PROTON_TAG`). Kept for older BSManager versions. |
-| `protonVersions` | The Proton versions the release works with (`PROTON_TAGS`, each tested on the Steam Frame), and for each the release asset to install (`artifact`). Read by BSManager after 1.6.0-frame.5 to pick the tarball. |
-| `unityVersions`, `bsVersions`, `bsipaVersions` | The tested Unity engines, Beat Saber and BSIPA versions. |
+[.github/workflows/bs-arm64.yaml](../../../.github/workflows/bs-arm64.yaml) builds it on GitHub, on
+`ubuntu-24.04-arm`, with `deps/` cached (keyed on `versions.env`, `patches/` and `build.sh`):
 
-A Beat Saber or BSIPA version tested after the release can be added without a new build: edit the
-manifest and replace it on the release with `gh release upload <tag> bs-arm64-manifest.json --clobber`.
-A Proton version can't: the installer checks `PROTON_TAGS` in the tarball's own `versions.env`, so it
-needs a new release.
+- **A change to `externals/bs-arm64`**, or running it manually (Actions → Native ARM64 runtime →
+  Run workflow) → build and package. The tarball and catalog entry are attached to the run as
+  artifacts, e.g. to test on a device before a release.
+- **Publishing a GitHub release tagged `bs-arm64-v<version>`** → build that version and attach the
+  tarball, its checksum and `catalog-entry.json` to the release.
 
-[.github/workflows/release.yml](../.github/workflows/release.yml) does this on GitHub:
-
-- **Push a tag** `v*` → full build, package, and a GitHub release with the tarball, its checksum and
-  the manifest.
-- **Run it manually** (Actions → release → Run workflow) → build and package only. The tarball is
-  attached to the run as an artifact, which is useful as a dry run before tagging.
-
-```sh
-git tag v0.1.0 && git push origin v0.1.0
-```
-
-It runs on `ubuntu-24.04-arm`. If Arm runners aren't available for the repository, set the repository
-variable `BS_ARM64_RUNNER` to `ubuntu-24.04`. `deps/` is cached, keyed on `versions.env`,
-`patches/` and `build.sh`.
-
-The workflow also runs the installer tests (`python3 -m unittest discover -s tests`) and checks that
-the tarball contains all three private runtime DLLs and the installer.
-
-When Valve updates Proton ARM64, follow the steps below and tag a new release.
-
-## The installer
-
-`install/bs-arm64.sh` starts the Python package `install/bs_arm64`; its `__init__.py` lists the
-modules, one job each. Keep it to the Python standard library: it runs on the device as is.
-
-```sh
-python3 -m unittest discover -s tests     # all tests; no Wine, Proton or downloads needed
-```
-
-`tests/fixture.py` builds a fake device (HOME with Steam, a stub Proton, a prefix, an instance);
-`tests/test_contract.py` pins down what BSManager relies on (docs/INSTALL.md, "For launchers").
+To make a release reach users, add its `catalog-entry.json` to `assets/jsons/bs-arm64-releases.json`
+(newest first). BSManager reads that file from `master`, so this needs no BSManager release. A
+release for a new Proton version goes on top; the older release stays in the catalog for users
+still on its Proton.
 
 ## Keeping in sync with Proton
 
@@ -144,7 +116,10 @@ between versions. When Steam updates "Proton 11.0 (ARM64)":
    Proton on the device, then add the tag to `PROTON_TAGS`.
 4. Otherwise set `PROTON_TAG` to the new tag, `WINE_COMMIT` and `DXVK_COMMIT` to its submodule
    commits (`git -C Proton submodule status`), `PROTON_TAGS` to the new tag alone,
-   `rm -rf deps obj out && ./build.sh`, test, and reinstall.
+   `rm -rf deps obj out && ./build.sh`, test, and make a release (above).
+
+Proton 11.0-3, for example, regenerated `wineopenxr` for OpenXR 1.1.63, so it needed step 4. All of
+`patches/` applied to its Wine and DXVK unchanged.
 
 `PROTON_TAG` is the Proton version the DLLs are built against; `PROTON_TAGS` lists the Proton
 versions the release works with. Only versions tested on the Steam Frame go into `PROTON_TAGS`.
