@@ -3,6 +3,7 @@ import path from "node:path";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { ARM64_PLUGINS, BsArm64Instance } from "./bs-arm64-instance";
 import { createPrefix, prefixExists, prefixPfx, prefixRuntimeProton, setupPrefixRuntime, waitPrefixIdle } from "./bs-arm64-prefix";
+import { HostAccess } from "./host-access";
 import { CommandRunner, isArm64Proton, protonBuild, requireArm64Proton } from "./proton-build";
 import { isProtonTested, readRuntimeManifest, REQUIRED_DLLS, RuntimeManifest } from "./runtime-manifest";
 import { Downloader, fetchUnityParts, FetchStep } from "./unity-fetch";
@@ -26,7 +27,9 @@ export type BsArm64Environment = {
     compatDataPath: string;
     /** Steam client root (STEAM_COMPAT_CLIENT_INSTALL_PATH) */
     steamRoot: string;
-    /** /proc, to find programs running in the prefix (tests use a fake one) */
+    /** Where Proton runs (in the Flatpak: the host); default this machine */
+    host?: HostAccess;
+    /** /proc, to find programs running in the prefix without host (tests use a fake one) */
     procRoot?: string;
     /** How long to wait for programs in the prefix to exit (default 30 s) */
     idleTimeoutMs?: number;
@@ -115,7 +118,7 @@ export async function installBsArm64Runtime(instancePath: string, options: BsArm
         log?.(`creating the Wine prefix in ${compatDataPath}`);
         await createPrefix(compatDataPath, protonPath, options.steamRoot, options.run);
     }
-    await waitPrefixIdle(prefixPfx(compatDataPath), { timeoutMs: options.idleTimeoutMs, procRoot: options.procRoot, log });
+    await waitPrefixIdle(prefixPfx(compatDataPath), { timeoutMs: options.idleTimeoutMs, host: options.host, procRoot: options.procRoot, log });
     const fetched = await fetchUnityParts({
         cacheDir: options.cacheDir,
         unity: manifest.unity,
@@ -159,18 +162,23 @@ export async function installBsArm64Runtime(instancePath: string, options: BsArm
         await restoreBsipaFiles(instance, log);
     }
     await instance.writeState("mods", options.mods ? "1" : "0");
-    await setupPrefixRuntime(compatDataPath, protonPath, a, options.run, log);
+    await setupPrefixRuntime(compatDataPath, protonPath, a, options.run, log, options.host);
     await instance.writeState("proton-version", build);
     await instance.writeState("installed", await instance.gameVersion());
     log?.("done");
 }
 
-export async function uninstallBsArm64Runtime(instancePath: string, options: Pick<BsArm64Environment, "compatDataPath" | "procRoot" | "idleTimeoutMs" | "log">): Promise<void> {
+export async function uninstallBsArm64Runtime(
+    instancePath: string,
+    options: Pick<BsArm64Environment, "compatDataPath" | "host" | "procRoot" | "idleTimeoutMs" | "log">,
+): Promise<void> {
     const instance = await openBsArm64Instance(instancePath);
     if (!(await instance.isInstalled())) {
         throw new BsArm64Error(BsArm64ErrorCode.NOT_INSTALLED, `${instance.path} has no native ARM64 runtime install`);
     }
-    await waitPrefixIdle(prefixPfx(options.compatDataPath), { timeoutMs: options.idleTimeoutMs, procRoot: options.procRoot, log: options.log });
+    await waitPrefixIdle(prefixPfx(options.compatDataPath), {
+        timeoutMs: options.idleTimeoutMs, host: options.host, procRoot: options.procRoot, log: options.log,
+    });
     options.log?.(`restoring x64 files in ${instance.path}`);
     await instance.restoreAll(BSIPA_FILES);
     options.log?.("done (the prefix runtime is left in place)");

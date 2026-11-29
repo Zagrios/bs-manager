@@ -148,6 +148,24 @@ describe("native ARM64 runtime install / uninstall", () => {
         expectUnchanged();
     });
 
+    it("asks the given host for the programs in the prefix (the Flatpak's host)", async () => {
+        const prefixPrograms = jest.fn(async () => new Map([[1234, "Beat Saber.exe"]]));
+        const host = { isFile: async () => true, readText: async (): Promise<null> => null, prefixPrograms };
+        await expect(installBsArm64Runtime(device.instance, device.installOptions({ idleTimeoutMs: 0, host })))
+            .rejects.toMatchObject({ code: BsArm64ErrorCode.PREFIX_BUSY, message: expect.stringContaining("Beat Saber.exe") });
+        expect(prefixPrograms).toHaveBeenCalledWith(path.join(device.prefix, "pfx"));
+        expectUnchanged();
+    });
+
+    it("fails when a link to Proton's unix half doesn't resolve where Wine runs", async () => {
+        unlinkSync(path.join(device.proton, "files/lib/wine/aarch64-unix/wineopenxr.so"));
+        await expect(install()).rejects.toMatchObject({ code: BsArm64ErrorCode.PREFIX_FAILED, message: expect.stringContaining("wineopenxr.so is missing") });
+        const host = { isFile: async () => false, readText: async (): Promise<null> => null, prefixPrograms: async () => new Map<number, string>() };
+        write(path.join(device.proton, "files/lib/wine/aarch64-unix/wineopenxr.so"), "unix half");
+        await expect(installBsArm64Runtime(device.instance, device.installOptions({ host })))
+            .rejects.toMatchObject({ code: BsArm64ErrorCode.PREFIX_FAILED, message: expect.stringContaining("lsteamclient.so is missing") });
+    });
+
     describe("BSIPA", () => {
         const upstream = "upstream MonoMod.Core 1.3.4";
         const withBsipa = (monomod: string) => {

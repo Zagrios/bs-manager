@@ -3,6 +3,7 @@ import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { openBsArm64Instance } from "./bs-arm64-install";
 import { prefixRuntimeDir, prefixRuntimeProton } from "./bs-arm64-prefix";
 import { findSteamReaper, steamFoveationEnabled } from "./bs-arm64-steam";
+import { HostFiles } from "./host-access";
 import { protonBuild } from "./proton-build";
 
 /**
@@ -99,6 +100,8 @@ export type NativeLaunchRequest = {
     gameArgs?: string[];
     baseEnv?: NodeJS.ProcessEnv;
     uid?: number;
+    /** Reads Steam's files where Steam runs (in the Flatpak: on the host); default this machine */
+    steamFiles?: HostFiles;
 };
 
 export type NativeLaunchPlan = {
@@ -135,8 +138,8 @@ export async function planNativeLaunch(request: NativeLaunchRequest): Promise<Na
     }
     // Installed without mods: BSIPA's winhttp.dll (if any) is still the x64 one.
     const mods = request.mods && await instance.modsEnabled();
-    const foveation = request.foveation ?? await steamFoveationEnabled(request.steamRoot, BS_ARM64_APP_ID);
-    const wrapper = reaperWrapper(await findSteamReaper(request.steamRoot));
+    const foveation = request.foveation ?? await steamFoveationEnabled(request.steamRoot, BS_ARM64_APP_ID, request.steamFiles);
+    const wrapper = reaperWrapper(await findSteamReaper(request.steamRoot, request.steamFiles));
     const command = protonGameCommand(request.protonPath, instance.path, request.gameArgs ?? []);
     return {
         wrapper,

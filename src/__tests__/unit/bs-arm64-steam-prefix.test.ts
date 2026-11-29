@@ -1,12 +1,18 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { prefixRuntimeProton, runningPrefixPrograms, waitPrefixIdle } from "main/services/bs-arm64/bs-arm64-prefix";
+import { spawn } from "node:child_process";
+import { prefixRuntimeProton, waitPrefixIdle } from "main/services/bs-arm64/bs-arm64-prefix";
+import { runningPrefixPrograms } from "main/services/bs-arm64/host-access";
+import { flatpakHostAccess, HOST_PREFIX_PROGRAMS_SCRIPT, parseHostPrefixPrograms } from "main/services/bs-arm64/command-runner";
+import { BsArm64ErrorCode } from "main/services/bs-arm64/bs-arm64-error";
 import { findSteamReaper, mostRecentSteamUser, steamFoveationEnabled } from "main/services/bs-arm64/bs-arm64-steam";
 import { isArm64Proton, protonBuild, wineCommand } from "main/services/bs-arm64/proton-build";
 import { isProtonTested, parseRuntimeManifest, readRuntimeManifest, verifyRuntimeChecksums } from "main/services/bs-arm64/runtime-manifest";
 import { createHash } from "node:crypto";
 import { BsArm64Device, testManifest, write } from "../bs-arm64-fixture";
+
+jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
 describe("Steam client files", () => {
     let root: string;
@@ -84,10 +90,72 @@ describe("Proton and prefix", () => {
         expect(sleeps).toBe(1);
     });
 
+    it("waits on the given host's processes", async () => {
+        const pfx = path.join(device.prefix, "pfx");
+        const lists = [new Map([[10, "game.exe"]]), new Map<number, string>()];
+        const prefixPrograms = jest.fn(async () => lists.shift());
+        await waitPrefixIdle(pfx, { host: { prefixPrograms }, sleep: async () => {} });
+        expect(prefixPrograms).toHaveBeenCalledTimes(2);
+        expect(prefixPrograms).toHaveBeenCalledWith(pfx);
+    });
+
     it("knows which Proton the prefix runtime was set up for", async () => {
         expect(await prefixRuntimeProton(device.prefix)).toBeNull();
         write(path.join(device.prefix, "pfx/drive_c/bs-arm64/proton-version"), "proton-11.0-3-arm64\n");
         expect(await prefixRuntimeProton(device.prefix)).toBe("proton-11.0-3-arm64");
+    });
+});
+
+describe("the Flatpak's host", () => {
+    const run = jest.fn();
+    const host = flatpakHostAccess(run);
+    afterEach(() => run.mockReset());
+
+    it("checks and reads files with test and cat on the host", async () => {
+        run.mockResolvedValueOnce({ code: 0, stdout: "" }).mockResolvedValueOnce({ code: 1, stdout: "" });
+        expect(await host.isFile("/s/reaper")).toBe(true);
+        expect(await host.isFile("/s/missing")).toBe(false);
+        expect(run.mock.calls).toEqual([[["test", "-f", "/s/reaper"]], [["test", "-f", "/s/missing"]]]);
+        run.mockResolvedValueOnce({ code: 0, stdout: "vdf" }).mockResolvedValueOnce({ code: 1, stdout: "" }).mockRejectedValueOnce(new Error("no flatpak-spawn"));
+        expect(await host.readText("/s/a.vdf")).toBe("vdf");
+        expect(await host.readText("/s/b.vdf")).toBeNull();
+        expect(await host.readText("/s/c.vdf")).toBeNull();
+        expect(run).toHaveBeenLastCalledWith(["cat", "--", "/s/c.vdf"]);
+    });
+
+    it("lists the prefix's programs with a script on the host", async () => {
+        run.mockResolvedValue({ code: 0, stdout: "10\tC:\\windows\\system32\\services.exe\n11\t/p/bin/wineserver\n12\t\ngarbage\n" });
+        expect(await host.prefixPrograms("/c/pfx")).toEqual(new Map([[10, "services.exe"], [11, "wineserver"], [12, ""]]));
+        expect(run).toHaveBeenCalledWith(["bash", "-c", HOST_PREFIX_PROGRAMS_SCRIPT, "bash", "/c/pfx"]);
+    });
+
+    it("treats a failed listing as an error, not as an idle prefix", async () => {
+        run.mockResolvedValueOnce({ code: 1, stdout: "" }).mockRejectedValueOnce(new Error("timed out"));
+        await expect(host.prefixPrograms("/c/pfx")).rejects.toMatchObject({ code: BsArm64ErrorCode.PREFIX_FAILED });
+        await expect(host.prefixPrograms("/c/pfx")).rejects.toMatchObject({ code: BsArm64ErrorCode.PREFIX_FAILED });
+    });
+
+    it("parses only complete lines", () => {
+        expect(parseHostPrefixPrograms("")).toEqual(new Map());
+        expect(parseHostPrefixPrograms("x\t1\n7\tgame.exe")).toEqual(new Map([[7, "game.exe"]]));
+    });
+
+    // The script itself, against this machine's /proc
+    (process.platform === "linux" ? it : it.skip)("finds a process by its WINEPREFIX on Linux", async () => {
+        const pfx = path.join(os.tmpdir(), "bs-arm64-script-test", "pfx");
+        const child = spawn("sleep", ["30"], { env: { ...process.env, WINEPREFIX: `${pfx}/` }, stdio: "ignore" });
+        try {
+            const listed = await new Promise<string>((resolve, reject) => {
+                const bash = spawn("bash", ["-c", HOST_PREFIX_PROGRAMS_SCRIPT, "bash", pfx], { stdio: ["ignore", "pipe", "inherit"] });
+                let out = "";
+                bash.stdout.on("data", chunk => { out += chunk; });
+                bash.on("error", reject);
+                bash.on("close", code => (code === 0 ? resolve(out) : reject(new Error(`exit ${code}`))));
+            });
+            expect(parseHostPrefixPrograms(listed)).toEqual(new Map([[child.pid, "sleep"]]));
+        } finally {
+            child.kill();
+        }
     });
 });
 

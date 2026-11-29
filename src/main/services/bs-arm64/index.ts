@@ -15,8 +15,9 @@
  *   bs-arm64-prefix    the Wine prefix: our runtime dir, registry, running programs
  *   proton-build       a Proton build, and the commands that run its wine
  *   bs-arm64-steam     Steam client files: reaper, foveation switch
+ *   host-access        the machine Proton and Steam run on (the Flatpak's host): files, processes
  *   bs-arm64-launch    environment and command line that start the game
- *   command-runner, bs-arm64-download   the production CommandRunner and Downloader
+ *   command-runner, bs-arm64-download   the production CommandRunner, Flatpak HostAccess and Downloader
  *
  * Everything here takes its dependencies (paths, a Downloader, a CommandRunner) as arguments.
  * command-runner and bs-arm64-download use Electron and are not re-exported; import them directly.
@@ -31,3 +32,4 @@ export * from "./bs-arm64-prefix";
 export * from "./proton-build";
 export * from "./bs-arm64-steam";
 export * from "./bs-arm64-launch";
+export * from "./host-access";

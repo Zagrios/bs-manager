@@ -1,10 +1,11 @@
 import { parse } from "@node-steam/vdf";
-import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { HostFiles, localHostAccess } from "./host-access";
 
 /**
  * What a native ARM64 launch reads from the Steam client's files: the reaper and Beat Saber's
- * Foveated Rendering switch. Port of bs-arm64's steam.py.
+ * Foveated Rendering switch. Port of bs-arm64's steam.py. files reads them where Steam runs (in the
+ * Flatpak: on the host, as the sandbox doesn't see Steam's config/ and steamrtarm64/).
  */
 
 /** Steam account id (userdata/<id>) = SteamID64 - this */
@@ -17,19 +18,20 @@ type VdfNode = { [key: string]: VdfNode | string | number | boolean | null | und
  * from that it knows which app is running. Without it, Steam treats the game as a non-VR app:
  * the Frame's non-VR frame limiter applies and the desktop window shows in the VR overlay.
  */
-export async function findSteamReaper(steamRoot: string): Promise<string | null> {
+export async function findSteamReaper(steamRoot: string, files: HostFiles = localHostAccess()): Promise<string | null> {
     for (const candidate of ["steamrtarm64/reaper", "ubuntu12_32/reaper"]) {
         const file = path.join(steamRoot, candidate);
-        if (await stat(file).then(s => s.isFile(), () => false)) {
+        if (await files.isFile(file)) {
             return file;
         }
     }
     return null;
 }
 
-async function readVdf(file: string): Promise<VdfNode> {
+async function readVdf(file: string, files: HostFiles): Promise<VdfNode> {
     try {
-        return parse(await readFile(file, "utf8")) as VdfNode;
+        const text = await files.readText(file);
+        return text === null ? {} : parse(text) as VdfNode;
     } catch {
         return {};
     }
@@ -54,8 +56,8 @@ function isNode(value: unknown): value is VdfNode {
 }
 
 /** Account id of the user logged in most recently, from config/loginusers.vdf. */
-export async function mostRecentSteamUser(steamRoot: string): Promise<string | null> {
-    const users = vdfPath(await readVdf(path.join(steamRoot, "config/loginusers.vdf")), "users");
+export async function mostRecentSteamUser(steamRoot: string, files: HostFiles = localHostAccess()): Promise<string | null> {
+    const users = vdfPath(await readVdf(path.join(steamRoot, "config/loginusers.vdf"), files), "users");
     if (!isNode(users)) { return null; }
     const ids = Object.keys(users).filter(id => /^[0-9]+$/.test(id) && isNode(users[id]));
     const recent = ids.filter(id => String(vdfGet(users[id], "MostRecent")) === "1");
@@ -73,10 +75,10 @@ export async function mostRecentSteamUser(steamRoot: string): Promise<string | n
  * The per-game "Foveated Rendering" switch (game properties → Performance), stored as
  * apps/<id>/FDMEnable in the most recent user's localconfig.vdf; absent when off.
  */
-export async function steamFoveationEnabled(steamRoot: string, appId: string): Promise<boolean> {
-    const user = await mostRecentSteamUser(steamRoot);
+export async function steamFoveationEnabled(steamRoot: string, appId: string, files: HostFiles = localHostAccess()): Promise<boolean> {
+    const user = await mostRecentSteamUser(steamRoot, files);
     if (user === null) { return false; }
-    const config = await readVdf(path.join(steamRoot, "userdata", user, "config/localconfig.vdf"));
+    const config = await readVdf(path.join(steamRoot, "userdata", user, "config/localconfig.vdf"), files);
     const app = vdfPath(config, "UserLocalConfigStore", "Software", "Valve", "Steam", "apps", appId);
     return isNode(app) && String(vdfGet(app, "FDMEnable")) === "1";
 }

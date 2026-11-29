@@ -1,6 +1,7 @@
-import { copyFile, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
+import { HostAccess, localHostAccess } from "./host-access";
 import { CommandRunner, createPrefixCommand, protonBuild, protonUnixLibDir, wineCommand } from "./proton-build";
 
 /**
@@ -56,29 +57,10 @@ export async function prefixRuntimeProton(compatDataPath: string): Promise<strin
         .then(text => text.trim(), (): null => null);
 }
 
-/** PID -> program name of the processes in this prefix (Proton sets WINEPREFIX to "<pfx>/"). */
-export async function runningPrefixPrograms(pfx: string, procRoot = "/proc"): Promise<Map<number, string>> {
-    const wanted = new Set([`WINEPREFIX=${pfx}`, `WINEPREFIX=${pfx}/`]);
-    const programs = new Map<number, string>();
-    const entries = await readdir(procRoot).catch((): string[] => []);
-    for (const name of entries) {
-        if (!/^[0-9]+$/.test(name)) { continue; }
-        try {
-            const environ = (await readFile(path.join(procRoot, name, "environ"))).toString("utf8").split("\0");
-            if (environ.some(entry => wanted.has(entry))) {
-                // "C:\windows\system32\services.exe" -> "services.exe"
-                const argv0 = (await readFile(path.join(procRoot, name, "cmdline"))).toString("utf8").split("\0")[0];
-                programs.set(parseInt(name, 10), argv0.replace(/\\/g, "/").split("/").pop());
-            }
-        } catch {
-            // gone, or not ours to read
-        }
-    }
-    return programs;
-}
-
 export type WaitIdleOptions = {
     timeoutMs?: number;
+    /** Where the prefix's programs run (default this machine, with procRoot as /proc) */
+    host?: Pick<HostAccess, "prefixPrograms">;
     procRoot?: string;
     log?: (message: string) => void;
     sleep?: (ms: number) => Promise<void>;
@@ -89,17 +71,19 @@ export type WaitIdleOptions = {
  * Wait for the programs in the prefix to exit: the game, a process left hanging by an earlier
  * launch, or Wine's helpers that linger for a few seconds after BSManager ran IPA.exe. Installing
  * would otherwise replace files in use, and `wineserver -w` would wait forever.
+ * In the Flatpak, host is the host's process list: Wine runs there, outside the sandbox's /proc.
  */
 export async function waitPrefixIdle(pfx: string, options: WaitIdleOptions = {}): Promise<void> {
-    const { timeoutMs = 30_000, procRoot = "/proc", log } = options;
+    const { timeoutMs = 30_000, log } = options;
+    const host = options.host ?? localHostAccess(options.procRoot);
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
     const now = options.now ?? Date.now;
     const end = now() + timeoutMs;
-    let programs = await runningPrefixPrograms(pfx, procRoot);
+    let programs = await host.prefixPrograms(pfx);
     if (programs.size) { log?.("waiting for Windows programs in the Wine prefix to exit"); }
     while (programs.size && now() < end) {
         await sleep(1000);
-        programs = await runningPrefixPrograms(pfx, procRoot);
+        programs = await host.prefixPrograms(pfx);
     }
     if (programs.size) {
         const names = [...new Set(programs.values())].sort().join(", ") || "unknown";
@@ -120,13 +104,18 @@ export async function createPrefix(compatDataPath: string, protonPath: string, s
     }
 }
 
-/** C:\bs-arm64 with our Wine builtins, and the registry value that selects our OpenXR runtime. */
+/**
+ * C:\bs-arm64 with our Wine builtins, and the registry value that selects our OpenXR runtime.
+ * host checks that the links to Proton's unix halves resolve where Wine runs (in the Flatpak: on
+ * the host, which sees the same paths for the folders BSManager has access to).
+ */
 export async function setupPrefixRuntime(
     compatDataPath: string,
     protonPath: string,
     runtimeDir: string,
     run: CommandRunner,
     log?: (message: string) => void,
+    host: Pick<HostAccess, "isFile"> = localHostAccess(),
 ): Promise<void> {
     const runtime = prefixRuntimeDir(compatDataPath);
     log?.(`prefix runtime in ${runtime}`);
@@ -138,8 +127,12 @@ export async function setupPrefixRuntime(
         await copyFile(path.join(runtimeDir, `${name}.dll`), path.join(windowsDir, `${name}.dll`));
         // The Windows halves are built from this Proton's source; reuse its unix halves.
         const link = path.join(unixDir, `${name}.so`);
+        const target = path.join(protonUnixLibDir(protonPath), `${name.replace(/_a64$/, "")}.so`);
         await rm(link, { force: true });
-        await symlink(path.join(protonUnixLibDir(protonPath), `${name.replace(/_a64$/, "")}.so`), link);
+        await symlink(target, link);
+        if (!(await host.isFile(link))) {
+            throw new BsArm64Error(BsArm64ErrorCode.PREFIX_FAILED, `${link} -> ${target}: Proton's ${path.basename(target)} is missing where Wine runs`);
+        }
     }
     await writeFile(path.join(runtime, "wineopenxr_a64.json"), OPENXR_RUNTIME_JSON);
     await writeFile(path.join(runtime, "proton-version"), `${await protonBuild(protonPath)}\n`);

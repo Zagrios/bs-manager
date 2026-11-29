@@ -1,4 +1,5 @@
 import { rmSync, unlinkSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { BsArm64ErrorCode } from "main/services/bs-arm64/bs-arm64-error";
 import { installBsArm64Runtime } from "main/services/bs-arm64/bs-arm64-install";
@@ -110,6 +111,28 @@ describe("native ARM64 launch plan", () => {
         device.setFoveation(false);
         expect((await plan({ foveation: true })).env.FDM_DEBUG).toBe("enable,lo");
         expect((await plan({ foveation: true, baseEnv: { FDM_DEBUG: "enable,hi" } })).env.FDM_DEBUG).toBe("enable,hi");
+    });
+
+    it("reads Steam's files through steamFiles (the Flatpak's host)", async () => {
+        const reaper = path.join(device.steam, "steamrtarm64/reaper");
+        const loginusers = await readFile(path.join(device.steam, "config/loginusers.vdf"), "utf8");
+        device.setFoveation(true);
+        const localconfig = path.join(device.steam, "userdata/39734273/config/localconfig.vdf");
+        const hostFiles: Record<string, string> = {
+            [reaper]: "",
+            [path.join(device.steam, "config/loginusers.vdf")]: loginusers,
+            [localconfig]: await readFile(localconfig, "utf8"),
+        };
+        // The sandbox sees none of them
+        rmSync(device.steam, { recursive: true });
+        expect((await plan()).wrapper).toEqual([]);
+        const steamFiles = {
+            isFile: async (file: string) => file in hostFiles,
+            readText: async (file: string) => hostFiles[file] ?? null,
+        };
+        const result = await plan({ steamFiles });
+        expect(result.wrapper[0]).toBe(reaper);
+        expect(result.foveation).toBe(true);
     });
 
     it("refuses when Proton changed since install", async () => {
