@@ -58,7 +58,7 @@
         "version-viewer": {
             "arm64": {
                 "title": "Native ARM64",
-                "description": "Runs this version as a native ARM64 program under ARM64 Proton instead of emulating the x64 build. On the Steam Frame it needs about half the CPU time per frame. On by default for supported versions: BSManager sets it up on the first launch and keeps it working after Proton updates. Turning it off puts the original x64 files back.",
+                "description": "Runs Beat Saber natively on the Steam Frame instead of emulating it: smoother, and easier on the battery. Turn it off to play the regular version.",
                 "reinstall": "Reinstall",
                 "log-placeholder": "Installer output appears here.",
                 "unsupported": {
