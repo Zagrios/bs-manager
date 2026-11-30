@@ -137,9 +137,22 @@ describe("native ARM64 runtime install / uninstall", () => {
         expectUnchanged();
     });
 
-    it("fails when the registry value cannot be set", async () => {
+    it("fails when the registry value cannot be set, and puts the x64 files back", async () => {
         await expect(installBsArm64Runtime(device.instance, device.installOptions({ run: async () => false })))
             .rejects.toMatchObject({ code: BsArm64ErrorCode.PREFIX_FAILED });
+        // The game files were already swapped when the prefix setup failed: none may stay
+        for (const [name, data] of Object.entries(device.originals)) {
+            expect([name, read(device.inInstance(name)).toString()]).toEqual([name, data]);
+        }
+        expect(existsSync(device.inInstance("ucrtbs64.dll"))).toBe(false);
+        expect(existsSync(device.inInstance(".bs-arm64"))).toBe(false);
+    });
+
+    it("uninstalls an install that didn't finish", async () => {
+        await install();
+        rmSync(device.inInstance(".bs-arm64/installed"));
+        await uninstall();
+        expectUninstalled();
     });
 
     it("waits for programs in the prefix, and gives up when they keep running", async () => {

@@ -219,7 +219,8 @@ export class BsArm64Service {
     // In the Flatpak: the host, where Proton runs (processes, Steam's files); else undefined, this machine
     private readonly host = this.flatpak ? flatpakHostAccess() : undefined;
 
-    private catalog?: { releases: BsArm64Release[]; time: number };
+    // fresh: from this repository (or the developer override) right now, not a saved or bundled copy
+    private catalog?: { releases: BsArm64Release[]; time: number; fresh: boolean };
 
     private constructor() {}
 
@@ -340,7 +341,8 @@ export class BsArm64Service {
                 if (!keepChoice) {
                     await this.setWantsNative(versionPath, false);
                 }
-                if (!(await new BsArm64Instance(versionPath).isInstalled())) {
+                // Also undoes an install that didn't finish
+                if (!(await new BsArm64Instance(versionPath).hasRecord())) {
                     this.log(progress, "the native ARM64 build isn't installed, nothing to restore");
                     return;
                 }
@@ -396,6 +398,12 @@ export class BsArm64Service {
         }
 
         const { unsupported, match } = await this.getAvailability(version);
+        if (unsupported && unsupported !== BsArm64Unsupported.PROTON_NOT_ARM64 && !this.catalog?.fresh && (await this.instanceState(versionPath)).ready) {
+            // Offline (or GitHub unreachable): the catalog may just not know the installed release.
+            // A working native build stays as it is rather than being removed until the next launch.
+            log.info(`Native ARM64 build not in the offline catalog (${unsupported}), launching the installed one`);
+            return this.planInstalledLaunch(version, versionPath, onEvent);
+        }
         if (unsupported) {
             log.info(`Native ARM64 build not available (${unsupported}), launching the x64 build`);
             if (await this.hasInstallRecord(versionPath)) {
@@ -420,6 +428,10 @@ export class BsArm64Service {
             }
         }
 
+        return this.planInstalledLaunch(version, versionPath, onEvent);
+    }
+
+    private async planInstalledLaunch(version: BSVersion, versionPath: string, onEvent: (event: BSLaunchEventData) => void): Promise<NativeLaunchPlan | undefined> {
         try {
             return await this.planLaunch(versionPath);
         } catch (error) {
@@ -581,9 +593,9 @@ export class BsArm64Service {
     }
 
     /**
-     * The release catalog: the one in this repository, else the copy bundled with BSManager
-     * (offline, or the remote one is invalid). With BSM_BS_ARM64_CATALOG set, only that one.
-     * Cached for a while.
+     * The release catalog: the one in this repository, else (offline, or the remote one is
+     * invalid) the last one fetched, saved in the cache, else the copy bundled with BSManager.
+     * With BSM_BS_ARM64_CATALOG set, only that one. Cached for a while.
      */
     private async getCatalog({ refresh = false } = {}): Promise<BsArm64Release[]> {
         const cached = this.catalog;
@@ -592,14 +604,31 @@ export class BsArm64Service {
         }
 
         const override = this.env[BS_ARM64_CATALOG_ENV];
-        const releases = override
-            ? await this.getOverrideCatalog(override)
-            : await this.getCatalogFrom(BS_ARM64_RELEASES_URL).catch(async (error): Promise<BsArm64Release[]> => {
-                log.warn("Could not get the remote bs-arm64 release catalog, using the bundled one", error);
-                return this.getBundledCatalog();
-            });
-        this.catalog = { releases, time: Date.now() };
+        if (override) {
+            const releases = await this.getOverrideCatalog(override);
+            this.catalog = { releases, time: Date.now(), fresh: releases.length > 0 };
+            return releases;
+        }
+        const remote = await this.getCatalogFrom(BS_ARM64_RELEASES_URL).catch((error): undefined => {
+            log.warn("Could not get the remote bs-arm64 release catalog, using the last saved or the bundled one", error);
+            return undefined;
+        });
+        if (remote) {
+            await fs.outputJson(this.savedCatalogPath(), remote).catch(error => log.warn("Could not save the bs-arm64 release catalog", error));
+        }
+        const releases = remote ?? await this.getSavedCatalog() ?? await this.getBundledCatalog();
+        this.catalog = { releases, time: Date.now(), fresh: !!remote };
         return releases;
+    }
+
+    /** The last remote catalog fetched, for offline launches. */
+    private savedCatalogPath(): string {
+        return path.join(this.cacheDir(), BS_ARM64_RELEASES_FILE);
+    }
+
+    private async getSavedCatalog(): Promise<BsArm64Release[] | undefined> {
+        const data: unknown = await fs.readJson(this.savedCatalogPath()).catch((): undefined => undefined);
+        return isBsArm64Catalog(data) ? data : undefined;
     }
 
     /** A catalog from a URL or file; throws if it can't be read or isn't valid. */

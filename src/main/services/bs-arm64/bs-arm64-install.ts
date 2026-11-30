@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { forEachSequential } from "shared/helpers/promise.helpers";
+import { errorMessage } from "shared/helpers/error.helpers";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { ARM64_PLUGINS, BsArm64Instance } from "./bs-arm64-instance";
 import { createPrefix, prefixExists, prefixPfx, prefixRuntimeProton, setupPrefixRuntime, waitPrefixIdle } from "./bs-arm64-prefix";
@@ -131,42 +132,50 @@ export async function installBsArm64Runtime(instancePath: string, options: BsArm
         onProgress: options.onProgress,
     });
 
-    log?.(`installing into ${instance.path}`);
-    const player = fetched.playerDir;
-    // Unity engine (ARM64 player of the same Unity version the game was built with)
-    await instance.installFile(path.join(player, "WindowsPlayer.exe"), "Beat Saber.exe");
-    await instance.installFile(path.join(player, "UnityPlayer.dll"), "UnityPlayer.dll");
-    await instance.installFile(path.join(player, "UnityCrashHandler64.exe"), "UnityCrashHandler64.exe");
-    const mono = "MonoBleedingEdge/EmbedRuntime";
-    await instance.installFile(path.join(player, mono, "mono-2.0-bdwgc.dll"), `${mono}/mono-2.0-bdwgc.dll`);
-    await instance.installFile(path.join(a, "MonoPosixHelper.dll"), `${mono}/MonoPosixHelper.dll`);
-    // Graphics (app dir wins over the ARM64EC DXVK Proton puts in system32)
-    await instance.installFile(path.join(a, "dxgi.dll"), "dxgi.dll");
-    await instance.installFile(path.join(a, "d3d11.dll"), "d3d11.dll");
-    // Private Wine CRT: the wrappers import ucrtbs64 instead of the shared ucrtbase.
-    // No runtime registry overrides or Proton/prefix DLL replacement are needed.
-    // (one at a time, like every installFile: each one updates the install record)
-    await instance.installFile(path.join(a, "ucrtbs64.dll"), "ucrtbs64.dll");
-    await instance.installFile(path.join(a, "vcruntime140.dll"), "vcruntime140.dll");
-    await instance.installFile(path.join(a, "msvcp140.dll"), "msvcp140.dll");
-    // Native plugins, looked up by the ARM64 player in Plugins/ARM64
-    await instance.installFile(path.join(a, "steam_api64.dll"), `${ARM64_PLUGINS}/steam_api64.dll`);
-    // The game's LIV SDK has an x64-only bridge; without this stub it throws every frame
-    await instance.installFile(path.join(a, "LIV_Bridge.dll"), `${ARM64_PLUGINS}/LIV_Bridge.dll`);
-    await instance.installFile(fetched.openxrDll, `${ARM64_PLUGINS}/UnityOpenXR.dll`);
-    await instance.installFile(path.join(a, "openxr_loader.dll"), `${ARM64_PLUGINS}/openxr_loader.dll`);
-    // UnityOpenXR (UWP build) loads the loader by bare name: must be next to the exe
-    await instance.installFile(path.join(a, "openxr_loader.dll"), "openxr_loader.dll");
+    // From here on the instance changes. A failure puts the x64 files back from the backups made so
+    // far (else the x64 launch that follows would start the ARM64 player), then reports the error.
+    try {
+        log?.(`installing into ${instance.path}`);
+        const player = fetched.playerDir;
+        // Unity engine (ARM64 player of the same Unity version the game was built with)
+        await instance.installFile(path.join(player, "WindowsPlayer.exe"), "Beat Saber.exe");
+        await instance.installFile(path.join(player, "UnityPlayer.dll"), "UnityPlayer.dll");
+        await instance.installFile(path.join(player, "UnityCrashHandler64.exe"), "UnityCrashHandler64.exe");
+        const mono = "MonoBleedingEdge/EmbedRuntime";
+        await instance.installFile(path.join(player, mono, "mono-2.0-bdwgc.dll"), `${mono}/mono-2.0-bdwgc.dll`);
+        await instance.installFile(path.join(a, "MonoPosixHelper.dll"), `${mono}/MonoPosixHelper.dll`);
+        // Graphics (app dir wins over the ARM64EC DXVK Proton puts in system32)
+        await instance.installFile(path.join(a, "dxgi.dll"), "dxgi.dll");
+        await instance.installFile(path.join(a, "d3d11.dll"), "d3d11.dll");
+        // Private Wine CRT: the wrappers import ucrtbs64 instead of the shared ucrtbase.
+        // No runtime registry overrides or Proton/prefix DLL replacement are needed.
+        // (one at a time, like every installFile: each one updates the install record)
+        await instance.installFile(path.join(a, "ucrtbs64.dll"), "ucrtbs64.dll");
+        await instance.installFile(path.join(a, "vcruntime140.dll"), "vcruntime140.dll");
+        await instance.installFile(path.join(a, "msvcp140.dll"), "msvcp140.dll");
+        // Native plugins, looked up by the ARM64 player in Plugins/ARM64
+        await instance.installFile(path.join(a, "steam_api64.dll"), `${ARM64_PLUGINS}/steam_api64.dll`);
+        // The game's LIV SDK has an x64-only bridge; without this stub it throws every frame
+        await instance.installFile(path.join(a, "LIV_Bridge.dll"), `${ARM64_PLUGINS}/LIV_Bridge.dll`);
+        await instance.installFile(fetched.openxrDll, `${ARM64_PLUGINS}/UnityOpenXR.dll`);
+        await instance.installFile(path.join(a, "openxr_loader.dll"), `${ARM64_PLUGINS}/openxr_loader.dll`);
+        // UnityOpenXR (UWP build) loads the loader by bare name: must be next to the exe
+        await instance.installFile(path.join(a, "openxr_loader.dll"), "openxr_loader.dll");
 
-    if (options.mods) {
-        await installBsipaFixes(instance, a, manifest, options);
-    } else {
-        await restoreBsipaFiles(instance, log);
+        if (options.mods) {
+            await installBsipaFixes(instance, a, manifest, options);
+        } else {
+            await restoreBsipaFiles(instance, log);
+        }
+        await instance.writeState("mods", options.mods ? "1" : "0");
+        await setupPrefixRuntime(compatDataPath, protonPath, a, options.run, log, options.host);
+        await instance.writeState("proton-version", build);
+        await instance.writeState("installed", await instance.gameVersion());
+    } catch (error) {
+        log?.(`install failed, restoring the x64 files: ${errorMessage(error)}`);
+        await instance.restoreAll(BSIPA_FILES).catch(restoreError => log?.(`could not restore the x64 files: ${errorMessage(restoreError)}`));
+        throw error;
     }
-    await instance.writeState("mods", options.mods ? "1" : "0");
-    await setupPrefixRuntime(compatDataPath, protonPath, a, options.run, log, options.host);
-    await instance.writeState("proton-version", build);
-    await instance.writeState("installed", await instance.gameVersion());
     log?.("done");
 }
 
@@ -175,7 +184,8 @@ export async function uninstallBsArm64Runtime(
     options: Pick<BsArm64Environment, "compatDataPath" | "host" | "procRoot" | "idleTimeoutMs" | "log">,
 ): Promise<void> {
     const instance = await openBsArm64Instance(instancePath);
-    if (!(await instance.isInstalled())) {
+    // Also an install that didn't finish (e.g. BSManager was closed during it)
+    if (!(await instance.hasRecord())) {
         throw new BsArm64Error(BsArm64ErrorCode.NOT_INSTALLED, `${instance.path} has no native ARM64 runtime install`);
     }
     await waitPrefixIdle(prefixPfx(options.compatDataPath), {

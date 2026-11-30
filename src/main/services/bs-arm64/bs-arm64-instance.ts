@@ -117,6 +117,11 @@ export class BsArm64Instance {
         return isFile(path.join(this.stateDir, "installed"));
     }
 
+    /** Any install record, also of an install that didn't finish: restoreAll() can undo it. */
+    public hasRecord(): Promise<boolean> {
+        return exists(this.stateDir);
+    }
+
     public readState(name: string): Promise<string | null> {
         return readFile(path.join(this.stateDir, name), "utf8").then(text => text.trim(), (): null => null);
     }

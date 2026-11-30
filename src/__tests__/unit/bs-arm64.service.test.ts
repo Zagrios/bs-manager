@@ -196,6 +196,7 @@ describe("getCatalog", () => {
         const s = BsArm64Service.getInstance() as unknown as Record<string, unknown>;
         s.request = { getJSON };
         s.utils = { getAssestsJsonsPath: () => assets };
+        s.installLocation = { cachePath: () => path.join(assets, "cache") };
         s.env = env;
         return s as unknown as { getCatalog(o?: { refresh?: boolean }): Promise<BsArm64Release[]>; downloadRepository(): string };
     };
@@ -219,6 +220,12 @@ describe("getCatalog", () => {
     it("falls back to the bundled catalog when offline", async () => {
         getJSON.mockRejectedValue(new Error("offline"));
         await expect(service().getCatalog()).resolves.toEqual(bundled);
+    });
+
+    it("uses the last catalog fetched when offline, before the bundled one", async () => {
+        await service().getCatalog();
+        getJSON.mockRejectedValue(new Error("offline"));
+        await expect(service().getCatalog()).resolves.toEqual(remote);
     });
 
     it("falls back to the bundled catalog when the remote one is invalid", async () => {
@@ -600,7 +607,7 @@ describe("prepareLaunch", () => {
         service = BsArm64Service.getInstance();
         const internals = service as unknown as Record<string, unknown>;
         internals.linux = { isArm64Wine: () => true, getProtonBuild: () => "proton-11.0-2c-arm64" };
-        internals.catalog = { releases: [v041], time: Date.now() };
+        internals.catalog = { releases: [v041], time: Date.now(), fresh: true };
         jest.spyOn(service as any, "isLinuxArm64").mockReturnValue(true);
         jest.spyOn(service as any, "instanceState").mockImplementation(async () => state);
         jest.spyOn(service as any, "planLaunch").mockImplementation(async () => {
@@ -670,11 +677,20 @@ describe("prepareLaunch", () => {
 
         // The catalog now has a release for Proton 11.0-3
         (service as unknown as Record<string, unknown>).catalog = {
-            releases: [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") }), v041], time: Date.now(),
+            releases: [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") }), v041], time: Date.now(), fresh: true,
         };
         events = [];
         await expect(prepare()).resolves.toBe(PLAN);
         expect(events).toEqual([{ type: BSLaunchEvent.BS_ARM64_PREPARING }]);
+    });
+
+    it("keeps launching a working native build while only an offline catalog is available", async () => {
+        await installedAs("bs-arm64-v0.4.1");
+        (service as unknown as Record<string, unknown>).catalog = { releases: [], time: Date.now(), fresh: false };
+        await expect(prepare()).resolves.toBe(PLAN);
+        expect(uninstall).not.toHaveBeenCalled();
+        expect(install).not.toHaveBeenCalled();
+        expect(events).toEqual([]);
     });
 
     it("launches x64 when the install fails", async () => {
