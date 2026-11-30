@@ -40,7 +40,7 @@ import {
     uninstallBsArm64Runtime,
     verifyRuntimeChecksums,
 } from "./bs-arm64";
-import { bsArm64HostAccess, spawnCommandRunner } from "./bs-arm64/command-runner";
+import { flatpakHostAccess, spawnCommandRunner } from "./bs-arm64/command-runner";
 import { requestServiceDownloader } from "./bs-arm64/bs-arm64-download";
 import { setFramePerformanceSettings } from "./bs-arm64/frame-performance-settings";
 import { StaticConfigurationService } from "./static-configuration.service";
@@ -216,8 +216,8 @@ export class BsArm64Service {
     private readonly staticConfig = StaticConfigurationService.getInstance();
     private readonly env: NodeJS.ProcessEnv = process.env;
     private readonly flatpak = IS_FLATPAK;
-    // In the Flatpak: the host, where Proton runs (processes, Steam's files); else this machine
-    private readonly host = bsArm64HostAccess(this.flatpak);
+    // In the Flatpak: the host, where Proton runs (processes, Steam's files); else undefined, this machine
+    private readonly host = this.flatpak ? flatpakHostAccess() : undefined;
 
     private catalog?: { releases: BsArm64Release[]; time: number };
 

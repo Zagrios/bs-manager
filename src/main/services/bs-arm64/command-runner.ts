@@ -5,6 +5,8 @@ import { HostAccess, programName } from "./host-access";
 import { CommandRunner, ProtonCommand } from "./proton-build";
 
 const HOST_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/** In the Flatpak runtime; by its full path, not looked up in a PATH */
+const FLATPAK_SPAWN = "/usr/bin/flatpak-spawn";
 
 /** Time a timed-out program gets to exit after SIGTERM before it is killed */
 const KILL_GRACE_MS = 5000;
@@ -39,7 +41,7 @@ export function spawnCommandRunner(options: { flatpak?: boolean } = {}): Command
             env.PATH = `${command.pathPrepend}:${flatpak ? HOST_PATH : process.env.PATH ?? HOST_PATH}`;
         }
         const [file, args] = flatpak
-            ? ["flatpak-spawn", ["--host", ...Object.entries(env).map(([key, value]) => `--env=${key}=${value}`), command.file, ...command.args]]
+            ? [FLATPAK_SPAWN, ["--host", ...Object.entries(env).map(([key, value]) => `--env=${key}=${value}`), command.file, ...command.args]]
             : [command.file, command.args];
         log.info("bs-arm64: running", file, args.join(" "));
         let settled = false;
@@ -68,7 +70,7 @@ type HostResult = { code: number | null; stdout: string };
 /** Runs a program on the Flatpak's host and collects its output. Rejects if it can't be started or times out. */
 function runOnHost(args: string[], timeoutMs = 30_000): Promise<HostResult> {
     return new Promise((resolve, reject) => {
-        const child = spawn("flatpak-spawn", ["--host", ...args], { stdio: ["ignore", "pipe", "ignore"] });
+        const child = spawn(FLATPAK_SPAWN, ["--host", ...args], { stdio: ["ignore", "pipe", "ignore"] });
         const chunks: Buffer[] = [];
         const timer = setTimeout(() => {
             stop(child);
@@ -133,9 +135,4 @@ export function flatpakHostAccess(run: (args: string[]) => Promise<HostResult> =
             return parseHostPrefixPrograms(result.stdout);
         },
     };
-}
-
-/** The HostAccess BSManager passes to the native ARM64 runtime: the host in the Flatpak, else undefined (this machine). */
-export function bsArm64HostAccess(flatpak = isFlatpak()): HostAccess | undefined {
-    return flatpak ? flatpakHostAccess() : undefined;
 }
