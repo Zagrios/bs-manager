@@ -25,6 +25,8 @@ permissions:
     contents: read
 
 jobs:
+    # Runs third-party build code (the pinned upstream sources), so it gets no write access: the
+    # token can only read, and checkout doesn't keep it in .git/config
     build:
         if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'bs-arm64-v')
         runs-on: ubuntu-24.04-arm
@@ -32,10 +34,10 @@ jobs:
         defaults:
             run:
                 working-directory: externals/bs-arm64
-        permissions:
-            contents: write # to attach the tarball to a bs-arm64-v* release
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+              with:
+                  persist-credentials: false
 
             - name: Install build dependencies
               run: |
@@ -45,7 +47,7 @@ jobs:
                     cmake ninja-build meson glslang-tools
 
             # Toolchain, upstream checkouts and Wine's generated headers; keyed on the pins
-            - uses: actions/cache@v4
+            - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
               with:
                   path: externals/bs-arm64/deps
                   key: bs-arm64-deps-${{ runner.arch }}-${{ hashFiles('externals/bs-arm64/versions.env', 'externals/bs-arm64/patches/**', 'externals/bs-arm64/build.sh') }}
@@ -66,7 +68,7 @@ jobs:
                   bash -n build.sh
                   ./build.sh package
 
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
                   name: bs-arm64
                   path: |
@@ -74,9 +76,24 @@ jobs:
                       externals/bs-arm64/dist/*.sha256
                       externals/bs-arm64/dist/catalog-entry.json
 
+    # Only this job can write, and it runs nothing from the build: it attaches the build's files to
+    # the release. Never over existing ones (no --clobber): the catalog pins the tarball's SHA-256,
+    # so a rebuilt tarball must go into a new release
+    release:
+        if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'bs-arm64-v')
+        needs: build
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: write # to attach the tarball to the bs-arm64-v* release
+        steps:
+            - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+              with:
+                  name: bs-arm64
+                  path: dist
+
             - name: Attach to the release
-              if: github.event_name == 'release'
               env:
                   GH_TOKEN: ${{ github.token }}
                   TAG: ${{ github.event.release.tag_name }}
-              run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/catalog-entry.json --clobber
+              run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/catalog-entry.json --repo "$GITHUB_REPOSITORY"

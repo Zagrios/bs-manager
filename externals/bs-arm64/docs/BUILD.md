@@ -95,7 +95,12 @@ The version is `$BS_ARM64_VERSION`, or else `dev`.
   Run workflow) → build and package. The tarball and catalog entry are attached to the run as
   artifacts, e.g. to test on a device before a release.
 - **Publishing a GitHub release tagged `bs-arm64-v<version>`** → build that version and attach the
-  tarball, its checksum and `catalog-entry.json` to the release.
+  tarball, its checksum and `catalog-entry.json` to the release. A release whose files are already
+  attached is never overwritten: the catalog pins the tarball's SHA-256, and a rebuild isn't
+  byte-identical. To rebuild, publish a new version.
+
+The build job runs the pinned upstream sources' build code with a read-only token; only a separate
+job, which runs nothing from the build, can write to the release.
 
 To make a release reach users, add its `catalog-entry.json` to `assets/jsons/bs-arm64-releases.json`
 (newest first). BSManager reads that file from `master`, so this needs no BSManager release. A
