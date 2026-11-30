@@ -26,12 +26,6 @@ export type LaunchPlan = {
     elevated?: { exePath: string; args: string[] };
 };
 
-export type PrefixCommandPlan = {
-    command: string;
-    env: Record<string, string>;
-    hostEnvKeys?: string[];
-};
-
 export function buildBsLaunchArgs(launchOptions: LaunchOption): string[] {
     const launchArgs = [];
 
@@ -122,21 +116,6 @@ export async function planLaunch(request: LaunchRequest, context: LaunchContext)
         env: { ...context.baseEnv, ...planEnv },
         hostEnvKeys: hostEnvKeys(context, planEnv),
         elevated: elevate ? { exePath, args: gameArgs } : undefined,
-    };
-}
-
-export async function planPrefixCommand(
-    exePath: string,
-    args: string[],
-    context: LaunchContext
-): Promise<PrefixCommandPlan> {
-    const runtime = await resolveGameRuntime(context);
-    const planEnv = runtime.prefixEnv();
-
-    return {
-        command: [runtime.prefixCommand(exePath), ...args].join(" "),
-        env: { ...context.baseEnv, ...planEnv },
-        hostEnvKeys: hostEnvKeys(context, planEnv),
     };
 }
 

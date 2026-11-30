@@ -10,7 +10,6 @@ import { BbmFullMod, BbmModVersion } from "shared/models/mods/mod.interface";
 import { EMPTY_MODS_STATE, getModsState, ModsState } from "shared/helpers/mods-plan.helpers";
 import { logRenderError } from "renderer";
 import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
-import { LinuxService } from "./linux.service";
 
 export class BsModsManagerService {
     private static instance: BsModsManagerService;
@@ -20,7 +19,6 @@ export class BsModsManagerService {
     private readonly ipcService: IpcService;
     private readonly progressBar: ProgressBarService;
     private readonly notifications: NotificationService;
-    private readonly linux: LinuxService
 
     public readonly isUninstalling$: BehaviorSubject<boolean> = new BehaviorSubject(false);
 
@@ -35,7 +33,6 @@ export class BsModsManagerService {
         this.ipcService = IpcService.getInstance();
         this.progressBar = ProgressBarService.getInstance();
         this.notifications = NotificationService.getInstance();
-        this.linux = LinuxService.getInstance();
     }
 
     public getAvailableMods(version: BSVersion): Observable<BbmFullMod[]> {
@@ -198,15 +195,7 @@ export class BsModsManagerService {
     }
 
     public async getModsGridStatus(): Promise<ModsGridStatus> {
-
-        if(window.electron.platform === "linux"){
-            const winePrefix = await lastValueFrom(this.linux.getWinePrefixPath());
-            if(!winePrefix){
-                logRenderError("Could not find BSManager WINEPREFIX path");
-                return ModsGridStatus.NO_WINEPREFIX;
-            }
-        }
-
+        // No Wine prefix needed on Linux: BSIPA is installed without running IPA.exe through Proton
         const beatModsUp = await lastValueFrom(this.ipcService.sendV2("bs-mods.beatmods-up")).catch(() => false);
         if (!beatModsUp) {
             return ModsGridStatus.BEATMODS_DOWN;

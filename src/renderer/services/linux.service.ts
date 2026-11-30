@@ -18,10 +18,6 @@ export class LinuxService {
         this.ipc = IpcService.getInstance();
     }
 
-    public getWinePrefixPath(): Observable<string> {
-        return this.ipc.sendV2("linux.get-wine-prefix-path");
-    }
-
     public setProtonFolder(path: string): Observable<boolean> {
         return this.ipc.sendV2("linux.set-proton-folder", path);
     }
