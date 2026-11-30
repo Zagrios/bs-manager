@@ -48,6 +48,14 @@ function isString(value: unknown): value is string {
     return typeof value === "string" && value.length > 0;
 }
 
+function isRegExp(source: string): boolean {
+    try {
+        return new RegExp(source) instanceof RegExp;
+    } catch {
+        return false;
+    }
+}
+
 function isStringArray(value: unknown): value is string[] {
     return Array.isArray(value) && value.every(isString);
 }
@@ -67,12 +75,7 @@ export function parseRuntimeManifest(json: unknown): RuntimeManifest {
     if (!isString(m.unity.changeset)) { throw bad("unity.changeset"); }
     if (!isString(m.unity.openxrVersion)) { throw bad("unity.openxrVersion"); }
     if (!m.monomodCore || !isString(m.monomodCore.version)) { throw bad("monomodCore.version"); }
-    if (!isString(m.monomodCore.replaces)) { throw bad("monomodCore.replaces"); }
-    try {
-        RegExp(m.monomodCore.replaces);
-    } catch {
-        throw bad("monomodCore.replaces");
-    }
+    if (!isString(m.monomodCore.replaces) || !isRegExp(m.monomodCore.replaces)) { throw bad("monomodCore.replaces"); }
     if (!isStringArray(m.bsVersions)) { throw bad("bsVersions"); }
     if (!isStringArray(m.bsipaVersions)) { throw bad("bsipaVersions"); }
     if (!isStringArray(m.dlls)) { throw bad("dlls"); }
@@ -110,20 +113,12 @@ function sha256File(file: string): Promise<string> {
  */
 export async function verifyRuntimeChecksums(runtimeDir: string): Promise<string[]> {
     const sums = await readFile(path.join(runtimeDir, "SHA256SUMS"), "utf8");
-    const bad: string[] = [];
-    for (const line of sums.split("\n")) {
-        const match = /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim());
-        if (!match) { continue; }
-        const [, expected, rel] = match;
+    const entries = sums.split("\n").map(line => /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim())).filter(Boolean);
+    // The files are independent: hash them all at once; bad keeps the order of SHA256SUMS
+    const ok = await Promise.all(entries.map(async ([, expected, rel]) => {
         const file = path.resolve(runtimeDir, rel);
-        if (!file.startsWith(path.resolve(runtimeDir) + path.sep)) {
-            bad.push(rel);
-            continue;
-        }
-        const actual = await sha256File(file).catch((): string => null);
-        if (actual !== expected) {
-            bad.push(rel);
-        }
-    }
-    return bad;
+        if (!file.startsWith(path.resolve(runtimeDir) + path.sep)) { return false; }
+        return (await sha256File(file).catch((): string => null)) === expected;
+    }));
+    return entries.filter((_, i) => !ok[i]).map(([, , rel]) => rel);
 }

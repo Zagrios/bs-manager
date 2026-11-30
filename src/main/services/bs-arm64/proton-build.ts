@@ -31,7 +31,7 @@ export function protonUnixLibDir(protonPath: string): string {
     return path.join(protonPath, "files/lib/wine/aarch64-unix");
 }
 
-export async function isArm64Proton(protonPath: string): Promise<boolean> {
+export function isArm64Proton(protonPath: string): Promise<boolean> {
     return stat(path.join(protonUnixLibDir(protonPath), "lsteamclient.so")).then(s => s.isFile(), () => false);
 }
 

@@ -28,3 +28,21 @@ export function isPromise(value: any): value is Promise<unknown> {
     if(!isFunction(value.then)) { return false; }
     return true;
 }
+
+/**
+ * Calls fn for each item, one at a time: each call starts once the previous one has resolved, as in a
+ * for...of loop with await. Rejects with the first error, without calling fn for the items after it.
+ */
+export function forEachSequential<T>(items: Iterable<T>, fn: (item: T) => Promise<void>): Promise<void> {
+    let chain = Promise.resolve();
+    for (const item of items) {
+        chain = chain.then(() => fn(item));
+    }
+    return chain;
+}
+
+/** Whether test resolves true for one of the items, testing one at a time and none after the first true. */
+export async function someSequential<T>(items: readonly T[], test: (item: T) => Promise<boolean>, from = 0): Promise<boolean> {
+    if (from >= items.length) { return false; }
+    return (await test(items[from])) || someSequential(items, test, from + 1);
+}

@@ -1,6 +1,7 @@
 import { Stats } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { forEachSequential } from "shared/helpers/promise.helpers";
 import { compareCodeUnits } from "shared/helpers/string.helpers";
 
 /**
@@ -22,10 +23,12 @@ export const GAME_DATA = "Beat Saber_Data/globalgamemanagers";
 export const ARM64_PLUGINS = "Beat Saber_Data/Plugins/ARM64";
 
 // Unity's build string, e.g. "1.44.1_20239" (as BSManager reads it), and engine, e.g. "6000.0.40f1"
-const GAME_VERSION = /[0-9]+\.[0-9]+\.[0-9]+_[0-9]+/;
-const ENGINE_VERSION = /[0-9]{4}\.[0-9]+\.[0-9]+f[0-9]+/;
+// (?<!\d): a match never starts inside a number (the leftmost match can't anyway), so a long run of
+// digits is tried once, not from each of its digits.
+const GAME_VERSION = /(?<!\d)\d+\.\d+\.\d+_\d+/;
+const ENGINE_VERSION = /\d{4}\.\d+\.\d+f\d+/;
 
-async function statOrNull(file: string): Promise<Stats | null> {
+function statOrNull(file: string): Promise<Stats | null> {
     return stat(file).catch((): Stats => null);
 }
 
@@ -51,16 +54,12 @@ async function sameContent(a: string, b: string): Promise<boolean> {
 
 async function listFiles(dir: string, rel = ""): Promise<string[]> {
     const entries = await readdir(path.join(dir, rel), { withFileTypes: true }).catch((): never[] => []);
-    const files: string[] = [];
-    for (const entry of entries) {
+    const files = await Promise.all(entries.map(async (entry): Promise<string[]> => {
         const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
-        if (entry.isDirectory()) {
-            files.push(...await listFiles(dir, entryRel));
-        } else if (await isFile(path.join(dir, entryRel))) {
-            files.push(entryRel);
-        }
-    }
-    return files;
+        if (entry.isDirectory()) { return listFiles(dir, entryRel); }
+        return (await isFile(path.join(dir, entryRel))) ? [entryRel] : [];
+    }));
+    return files.flat();
 }
 
 export class BsArm64Instance {
@@ -86,7 +85,7 @@ export class BsArm64Instance {
         return isFile(this.file(GAME_DATA));
     }
 
-    private async gameData(): Promise<string> {
+    private gameData(): Promise<string> {
         // latin1 keeps one char per byte, so the regular expressions see the raw bytes
         return readFile(this.file(GAME_DATA)).then(data => data.toString("latin1"), () => "");
     }
@@ -108,7 +107,7 @@ export class BsArm64Instance {
         return isFile(this.file("winhttp.dll"));
     }
 
-    public async readFile(rel: string): Promise<string> {
+    public readFile(rel: string): Promise<string> {
         return readFile(this.file(rel), "utf8").then(text => text.trim(), () => "");
     }
 
@@ -118,7 +117,7 @@ export class BsArm64Instance {
         return isFile(path.join(this.stateDir, "installed"));
     }
 
-    public async readState(name: string): Promise<string | null> {
+    public readState(name: string): Promise<string | null> {
         return readFile(path.join(this.stateDir, name), "utf8").then(text => text.trim(), (): null => null);
     }
 
@@ -133,7 +132,7 @@ export class BsArm64Instance {
     }
 
     public async added(): Promise<string[]> {
-        return ((await this.readState("added")) ?? "").split("\n").filter(line => line);
+        return ((await this.readState("added")) ?? "").split("\n").filter(Boolean);
     }
 
     private async setAdded(files: string[]): Promise<void> {
@@ -190,20 +189,18 @@ export class BsArm64Instance {
      */
     public async restoreAll(skipMissing: readonly string[]): Promise<void> {
         const backups = (await listFiles(this.backupDir)).sort(compareCodeUnits);
-        for (const rel of backups) {
-            if (skipMissing.includes(rel) && !(await exists(this.file(rel)))) { continue; }
+        await forEachSequential(backups, async rel => {
+            if (skipMissing.includes(rel) && !(await exists(this.file(rel)))) { return; }
             await mkdir(path.dirname(this.file(rel)), { recursive: true });
             await copyPreserving(this.backup(rel), this.file(rel));
-        }
-        for (const rel of await this.added()) {
-            await unlink(this.file(rel)).catch((): void => undefined);
-        }
+        });
+        await Promise.all((await this.added()).map(rel => unlink(this.file(rel)).catch((): void => undefined)));
         await rmdir(this.file(ARM64_PLUGINS)).catch((): void => undefined);
         await rm(this.stateDir, { recursive: true, force: true });
     }
 
     /** Content of a file in the instance, or null if it isn't a regular file. */
-    public async readBytes(rel: string): Promise<Buffer | null> {
+    public readBytes(rel: string): Promise<Buffer | null> {
         return readFile(this.file(rel)).catch((): null => null);
     }
 

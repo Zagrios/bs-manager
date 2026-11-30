@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { forEachSequential } from "shared/helpers/promise.helpers";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { ARM64_PLUGINS, BsArm64Instance } from "./bs-arm64-instance";
 import { createPrefix, prefixExists, prefixPfx, prefixRuntimeProton, setupPrefixRuntime, waitPrefixIdle } from "./bs-arm64-prefix";
@@ -75,7 +76,7 @@ export type BsArm64Status = {
     ready: boolean;
 };
 
-async function isFile(file: string): Promise<boolean> {
+function isFile(file: string): Promise<boolean> {
     return stat(file).then(s => s.isFile(), () => false);
 }
 
@@ -108,10 +109,10 @@ export async function installBsArm64Runtime(instancePath: string, options: BsArm
             `Proton is ${build}, but this runtime was tested with ${manifest.protonVersions.join(" ")} only; `
             + "wait for a runtime that supports it");
     }
-    for (const name of REQUIRED_DLLS) {
-        if (!(await isFile(path.join(a, name)))) {
-            throw new BsArm64Error(BsArm64ErrorCode.ARTIFACT_MISSING, `${path.join(a, name)} missing; the runtime is incomplete`);
-        }
+    const present = await Promise.all(REQUIRED_DLLS.map(name => isFile(path.join(a, name))));
+    const missing = REQUIRED_DLLS.find((_, i) => !present[i]);
+    if (missing) {
+        throw new BsArm64Error(BsArm64ErrorCode.ARTIFACT_MISSING, `${path.join(a, missing)} missing; the runtime is incomplete`);
     }
     await requireArm64Proton(protonPath);
     if (!(await prefixExists(compatDataPath))) {
@@ -144,9 +145,10 @@ export async function installBsArm64Runtime(instancePath: string, options: BsArm
     await instance.installFile(path.join(a, "d3d11.dll"), "d3d11.dll");
     // Private Wine CRT: the wrappers import ucrtbs64 instead of the shared ucrtbase.
     // No runtime registry overrides or Proton/prefix DLL replacement are needed.
-    for (const name of ["ucrtbs64.dll", "vcruntime140.dll", "msvcp140.dll"]) {
-        await instance.installFile(path.join(a, name), name);
-    }
+    // (one at a time, like every installFile: each one updates the install record)
+    await instance.installFile(path.join(a, "ucrtbs64.dll"), "ucrtbs64.dll");
+    await instance.installFile(path.join(a, "vcruntime140.dll"), "vcruntime140.dll");
+    await instance.installFile(path.join(a, "msvcp140.dll"), "msvcp140.dll");
     // Native plugins, looked up by the ARM64 player in Plugins/ARM64
     await instance.installFile(path.join(a, "steam_api64.dll"), `${ARM64_PLUGINS}/steam_api64.dll`);
     // The game's LIV SDK has an x64-only bridge; without this stub it throws every frame
@@ -207,7 +209,7 @@ async function installBsipaFixes(instance: BsArm64Instance, a: string, manifest:
     const oursData = await readFile(ours).catch((): null => null);
     if (oursData && current.equals(oursData)) { return; }
     // Only upgrade BSIPA's exact version (or our earlier patched build).
-    if (!RegExp(manifest.monomodCore.replaces).test(current.toString("latin1"))) {
+    if (!new RegExp(manifest.monomodCore.replaces).test(current.toString("latin1"))) {
         options.warn?.(`${core} is not the recognized BSIPA MonoMod.Core 1.3.3; leaving it unchanged`);
         return;
     }
@@ -220,11 +222,11 @@ async function installBsipaFixes(instance: BsArm64Instance, a: string, manifest:
 
 /** Install without mods after an install with mods: put BSIPA's own files back. */
 async function restoreBsipaFiles(instance: BsArm64Instance, log?: (message: string) => void): Promise<void> {
-    for (const rel of BSIPA_FILES) {
+    await forEachSequential(BSIPA_FILES, async rel => {
         if (await instance.restore(rel)) {
             log?.(`no mods: restoring BSIPA's ${rel}`);
         }
-    }
+    });
 }
 
 /**

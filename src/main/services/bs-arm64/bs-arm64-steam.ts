@@ -55,13 +55,17 @@ function isNode(value: unknown): value is VdfNode {
     return !!value && typeof value === "object";
 }
 
+/** A flag such as MostRecent "1" (the VDF parser turns numeric strings into numbers) */
+function isVdfOne(value: unknown): boolean {
+    return value === 1 || value === "1";
+}
+
 /** Account id of the user logged in most recently, from config/loginusers.vdf. */
 export async function mostRecentSteamUser(steamRoot: string, files: HostFiles = localHostAccess()): Promise<string | null> {
     const users = vdfPath(await readVdf(path.join(steamRoot, "config/loginusers.vdf"), files), "users");
     if (!isNode(users)) { return null; }
-    const ids = Object.keys(users).filter(id => /^[0-9]+$/.test(id) && isNode(users[id]));
-    const recent = ids.filter(id => String(vdfGet(users[id], "MostRecent")) === "1");
-    let best = recent[0] ?? null;
+    const ids = Object.keys(users).filter(id => /^\d+$/.test(id) && isNode(users[id]));
+    let best = ids.find(id => isVdfOne(vdfGet(users[id], "MostRecent"))) ?? null;
     if (!best) {
         const timestamp = (id: string) => Number(vdfGet(users[id], "Timestamp") ?? 0) || 0;
         for (const id of ids) {
@@ -80,5 +84,5 @@ export async function steamFoveationEnabled(steamRoot: string, appId: string, fi
     if (user === null) { return false; }
     const config = await readVdf(path.join(steamRoot, "userdata", user, "config/localconfig.vdf"), files);
     const app = vdfPath(config, "UserLocalConfigStore", "Software", "Valve", "Steam", "apps", appId);
-    return isNode(app) && String(vdfGet(app, "FDMEnable")) === "1";
+    return isNode(app) && isVdfOne(vdfGet(app, "FDMEnable"));
 }

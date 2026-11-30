@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { forEachSequential } from "shared/helpers/promise.helpers";
 
 /**
  * The machine Proton, Wine and Steam run on, as the native ARM64 runtime needs to look at it:
@@ -21,7 +22,7 @@ export type HostFiles = Pick<HostAccess, "isFile" | "readText">;
 
 /** "C:\windows\system32\services.exe" -> "services.exe" */
 export function programName(argv0: string): string {
-    return argv0.replace(/\\/g, "/").split("/").pop() ?? "";
+    return argv0.replaceAll("\\", "/").split("/").pop() ?? "";
 }
 
 /** PID -> program name of the processes in this prefix (Proton sets WINEPREFIX to "<pfx>/"). */
@@ -29,8 +30,9 @@ export async function runningPrefixPrograms(pfx: string, procRoot = "/proc"): Pr
     const wanted = new Set([`WINEPREFIX=${pfx}`, `WINEPREFIX=${pfx}/`]);
     const programs = new Map<number, string>();
     const entries = await readdir(procRoot).catch((): string[] => []);
-    for (const name of entries) {
-        if (!/^\d+$/.test(name)) { continue; }
+    // One process at a time: a file that can't be read counts as a process that is gone, so reading
+    // every /proc entry at once (running out of file descriptors) would miss running programs.
+    await forEachSequential(entries.filter(name => /^\d+$/.test(name)), async name => {
         try {
             const environ = (await readFile(path.join(procRoot, name, "environ"))).toString("utf8").split("\0");
             if (environ.some(entry => wanted.has(entry))) {
@@ -40,7 +42,7 @@ export async function runningPrefixPrograms(pfx: string, procRoot = "/proc"): Pr
         } catch {
             // gone, or not ours to read
         }
-    }
+    });
     return programs;
 }
 

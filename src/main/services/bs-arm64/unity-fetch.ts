@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { copyFile, FileHandle, mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { errorMessage } from "shared/helpers/error.helpers";
+import { forEachSequential, someSequential } from "shared/helpers/promise.helpers";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { patchUnityOpenXr } from "./openxr-patch";
 import { RuntimeManifest } from "./runtime-manifest";
@@ -70,7 +72,7 @@ function openxrCacheFile(cacheDir: string, openxrVersion: string): string {
     return path.join(cacheDir, `unity-openxr-${openxrVersion}`, "UnityOpenXR.dll");
 }
 
-async function isFile(file: string): Promise<boolean> {
+function isFile(file: string): Promise<boolean> {
     return stat(file).then(s => s.isFile(), () => false);
 }
 
@@ -104,7 +106,7 @@ async function withSource<T>(
             await options.download(source, temporary, (done, total) => options.onProgress?.(step, done, total));
         } catch (error) {
             await rm(temporary, { force: true });
-            throw downloadFailed(`downloading ${source} failed: ${(error as Error)?.message ?? error}`, error);
+            throw downloadFailed(`downloading ${source} failed: ${errorMessage(error)}`, error);
         }
         file = temporary;
     } else {
@@ -127,29 +129,35 @@ async function withSource<T>(
     }
 }
 
-async function copyFromOtherCache(rel: string[], cacheDir: string, others: readonly string[]): Promise<boolean> {
-    for (const other of others) {
-        if (path.resolve(other) === path.resolve(cacheDir)) { continue; }
-        const present = await Promise.all(rel.map(file => isFile(path.join(other, file))));
-        if (!present.every(Boolean)) { continue; }
-        const tmp = path.join(cacheDir, `copy-${randomUUID()}.tmp`);
-        try {
-            for (const file of rel) {
-                await mkdir(path.dirname(path.join(tmp, file)), { recursive: true });
-                await copyFile(path.join(other, file), path.join(tmp, file));
-            }
-            for (const file of rel) {
-                await mkdir(path.dirname(path.join(cacheDir, file)), { recursive: true });
-                await rename(path.join(tmp, file), path.join(cacheDir, file));
-            }
-            return true;
-        } catch {
-            // fall back to downloading
-        } finally {
-            await rm(tmp, { recursive: true, force: true });
-        }
+/**
+ * Copies the files rel from the cache other into cacheDir, in order (the last one marks them
+ * complete); false if other doesn't have all of them or copying fails.
+ */
+async function copyFromCache(rel: string[], cacheDir: string, other: string): Promise<boolean> {
+    const present = await Promise.all(rel.map(file => isFile(path.join(other, file))));
+    if (!present.every(Boolean)) { return false; }
+    const tmp = path.join(cacheDir, `copy-${randomUUID()}.tmp`);
+    try {
+        await forEachSequential(rel, async file => {
+            await mkdir(path.dirname(path.join(tmp, file)), { recursive: true });
+            await copyFile(path.join(other, file), path.join(tmp, file));
+        });
+        await forEachSequential(rel, async file => {
+            await mkdir(path.dirname(path.join(cacheDir, file)), { recursive: true });
+            await rename(path.join(tmp, file), path.join(cacheDir, file));
+        });
+        return true;
+    } catch {
+        return false; // fall back to downloading
+    } finally {
+        await rm(tmp, { recursive: true, force: true });
     }
-    return false;
+}
+
+/** Copies rel from the first of the other caches that has it; false if none does. */
+function copyFromOtherCache(rel: string[], cacheDir: string, others: readonly string[]): Promise<boolean> {
+    const candidates = others.filter(other => path.resolve(other) !== path.resolve(cacheDir));
+    return someSequential(candidates, other => copyFromCache(rel, cacheDir, other));
 }
 
 async function fetchPlayer(options: FetchUnityOptions): Promise<string> {
@@ -180,10 +188,8 @@ async function fetchPlayer(options: FetchUnityOptions): Promise<string> {
                 throw downloadFailed(`reading ${source} failed: ${(error as Error).message}`, error);
             }
         });
-        const missing: string[] = [];
-        for (const name of PLAYER_FILES) {
-            if (!(await isFile(path.join(tmp, PLAYER_VARIATION, name)))) { missing.push(name); }
-        }
+        const present = await Promise.all(PLAYER_FILES.map(name => isFile(path.join(tmp, PLAYER_VARIATION, name))));
+        const missing = PLAYER_FILES.filter((_, i) => !present[i]);
         if (missing.length) { throw downloadFailed(`${source} has no ${missing.join(", ")}`); }
         await rm(player, { recursive: true, force: true });
         await rename(tmp, player);

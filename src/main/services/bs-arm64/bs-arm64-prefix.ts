@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { forEachSequential } from "shared/helpers/promise.helpers";
 import { compareCodeUnits } from "shared/helpers/string.helpers";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { HostAccess, localHostAccess } from "./host-access";
@@ -19,15 +20,15 @@ import { CommandRunner, createPrefixCommand, protonBuild, protonUnixLibDir, wine
 /** Inside the prefix: C:\bs-arm64, the WINEDLLPATH for our Wine builtins */
 export const PREFIX_RUNTIME_DIR = "drive_c/bs-arm64";
 
-export const OPENXR_REGISTRY_KEY = "HKLM\\Software\\Khronos\\OpenXR\\1";
+export const OPENXR_REGISTRY_KEY = String.raw`HKLM\Software\Khronos\OpenXR\1`;
 export const OPENXR_REGISTRY_VALUE = "ActiveRuntimeARM64";
-export const OPENXR_RUNTIME_JSON_WINDOWS_PATH = "C:\\bs-arm64\\wineopenxr_a64.json";
+export const OPENXR_RUNTIME_JSON_WINDOWS_PATH = String.raw`C:\bs-arm64\wineopenxr_a64.json`;
 
 /** Lets openxr_loader.dll find wineopenxr_a64 (see setupPrefixRuntime) */
-export const OPENXR_RUNTIME_JSON = `{
+export const OPENXR_RUNTIME_JSON = String.raw`{
    "file_format_version": "1.0.0",
    "runtime": {
-      "library_path": "C:\\\\bs-arm64\\\\aarch64-windows\\\\wineopenxr_a64.dll"
+      "library_path": "C:\\bs-arm64\\aarch64-windows\\wineopenxr_a64.dll"
    }
 }
 `;
@@ -45,7 +46,7 @@ export function prefixRuntimeDir(compatDataPath: string): string {
     return path.join(prefixPfx(compatDataPath), PREFIX_RUNTIME_DIR);
 }
 
-export async function prefixExists(compatDataPath: string): Promise<boolean> {
+export function prefixExists(compatDataPath: string): Promise<boolean> {
     return stat(path.join(prefixPfx(compatDataPath), "drive_c")).then(s => s.isDirectory(), () => false);
 }
 
@@ -53,7 +54,7 @@ export async function prefixExists(compatDataPath: string): Promise<boolean> {
  * Proton build the prefix runtime dir was set up for: it links to that Proton's unix libraries.
  * When it differs from the selected Proton's build, install must run again before a launch.
  */
-export async function prefixRuntimeProton(compatDataPath: string): Promise<string | null> {
+export function prefixRuntimeProton(compatDataPath: string): Promise<string | null> {
     return readFile(path.join(prefixRuntimeDir(compatDataPath), "proton-version"), "utf8")
         .then(text => text.trim(), (): null => null);
 }
@@ -80,12 +81,15 @@ export async function waitPrefixIdle(pfx: string, options: WaitIdleOptions = {})
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
     const now = options.now ?? Date.now;
     const end = now() + timeoutMs;
-    let programs = await host.prefixPrograms(pfx);
-    if (programs.size) { log?.("waiting for Windows programs in the Wine prefix to exit"); }
-    while (programs.size && now() < end) {
+    /** Checks again every second until nothing runs or the time is up; what still runs. */
+    const poll = async (programs: Map<number, string>): Promise<Map<number, string>> => {
+        if (!programs.size || now() >= end) { return programs; }
         await sleep(1000);
-        programs = await host.prefixPrograms(pfx);
-    }
+        return poll(await host.prefixPrograms(pfx));
+    };
+    const first = await host.prefixPrograms(pfx);
+    if (first.size) { log?.("waiting for Windows programs in the Wine prefix to exit"); }
+    const programs = await poll(first);
     if (programs.size) {
         const names = [...new Set(programs.values())].sort(compareCodeUnits).join(", ") || "unknown";
         throw new BsArm64Error(BsArm64ErrorCode.PREFIX_BUSY,
@@ -124,7 +128,7 @@ export async function setupPrefixRuntime(
     const unixDir = path.join(runtime, "aarch64-unix");
     await mkdir(windowsDir, { recursive: true });
     await mkdir(unixDir, { recursive: true });
-    for (const name of PREFIX_BUILTINS) {
+    await forEachSequential(PREFIX_BUILTINS, async name => {
         await copyFile(path.join(runtimeDir, `${name}.dll`), path.join(windowsDir, `${name}.dll`));
         // The Windows halves are built from this Proton's source; reuse its unix halves.
         const link = path.join(unixDir, `${name}.so`);
@@ -134,7 +138,7 @@ export async function setupPrefixRuntime(
         if (!(await host.isFile(link))) {
             throw new BsArm64Error(BsArm64ErrorCode.PREFIX_FAILED, `${link} -> ${target}: Proton's ${path.basename(target)} is missing where Wine runs`);
         }
-    }
+    });
     await writeFile(path.join(runtime, "wineopenxr_a64.json"), OPENXR_RUNTIME_JSON);
     await writeFile(path.join(runtime, "proton-version"), `${await protonBuild(protonPath)}\n`);
 

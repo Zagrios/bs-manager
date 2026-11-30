@@ -3,6 +3,7 @@ import path from "node:path";
 import { BsArm64ErrorCode } from "main/services/bs-arm64/bs-arm64-error";
 import { getBsArm64Status, installBsArm64Runtime, uninstallBsArm64Runtime } from "main/services/bs-arm64/bs-arm64-install";
 import { OPENXR_RUNTIME_JSON } from "main/services/bs-arm64/bs-arm64-prefix";
+import { BsArm64Instance } from "main/services/bs-arm64/bs-arm64-instance";
 import { BsArm64Device, PROTON_TAG, read, write } from "../bs-arm64-fixture";
 
 describe("native ARM64 runtime install / uninstall", () => {
@@ -258,6 +259,19 @@ describe("native ARM64 runtime install / uninstall", () => {
         expect(await status()).toMatchObject({ protonTested: false });
         expect(await getBsArm64Status(device.instance, { protonPath: device.proton, compatDataPath: device.prefix }))
             .toMatchObject({ version: null, engineSupported: false, protonTested: false, installed: true });
+    });
+
+    it.each([
+        ["\x006000.0.40f1\x00 1.44.1_20239", "1.44.1", "6000.0.40f1"],
+        // the leftmost match: a version can't start inside a number, but an engine can
+        ["x 1.2.3.4_5", "2.3.4", null],
+        ["1234561.44.1_2 76000.0.40f1", "1234561.44.1", "6000.0.40f1"],
+        [`${"9".repeat(10000)}.1.2_3`, `${"9".repeat(10000)}.1.2`, null],
+    ])("reads the game version and engine from the data file %#", async (data, version, engine) => {
+        write(device.inInstance("Beat Saber_Data/globalgamemanagers"), data);
+        const instance = new BsArm64Instance(device.instance);
+        expect(await instance.gameVersion()).toBe(version);
+        expect(await instance.engineVersion()).toBe(engine);
     });
 
     it("reads the game version from BeatSaberVersion.txt when the data file has none", async () => {

@@ -18,7 +18,7 @@ const SCREEN_DISTORTION_KEY = "quality.screen_displacement_fx";
 /** Which of the two files existed and got the value (the game writes them on its first start). */
 export type FramePerformanceSettingsResult = { playerData: boolean; settings: boolean };
 
-async function readIfExists(file: string): Promise<string | undefined> {
+function readIfExists(file: string): Promise<string | undefined> {
     return readFile(file, "utf8").catch((error: NodeJS.ErrnoException): undefined => {
         if (error?.code === "ENOENT") { return undefined; }
         throw error;
