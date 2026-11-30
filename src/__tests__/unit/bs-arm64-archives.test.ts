@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { patchUnityOpenXr } from "main/services/bs-arm64/openxr-patch";
 import { extractTgz, readTgzMember } from "main/services/bs-arm64/tgz";
 import { extractUnityPkg, findPayload, parseXml } from "main/services/bs-arm64/unity-pkg";
@@ -70,6 +70,32 @@ describe("Unity .pkg extraction", () => {
     it("parses XML entities and rejects malformed XML", () => {
         expect(parseXml("<a b='x &amp; y'>&lt;1&gt;</a>")).toMatchObject({ name: "a", attrs: { b: "x & y" }, text: "<1>" });
         expect(() => parseXml("<a><b></a>")).toThrow("malformed XML");
+    });
+
+    it("skips comments, processing instructions and declarations, and keeps CDATA as it is", () => {
+        const xml = `<?xml version="1.0"?><!DOCTYPE x><!-- <a> --><a>1<!---->2<?pi <b> ?>3<![CDATA[<c>&amp;]]>&#65;&#x42;&foo;</a>`;
+        expect(parseXml(xml)).toEqual({ name: "a", attrs: {}, children: [], text: "123<c>&amp;AB&foo;" });
+    });
+
+    it("reads attributes in either quotes, with spaces around =, and self-closing tags", () => {
+        expect(parseXml(`<a x="1" y = '2 "q"' z\n=\t"&lt;"><b/><c k='v' /></a  >`)).toEqual({
+            name: "a",
+            attrs: { x: "1", y: "2 \"q\"", z: "<" },
+            children: [
+                { name: "b", attrs: {}, children: [], text: "" },
+                { name: "c", attrs: { k: "v" }, children: [], text: "" },
+            ],
+            text: "",
+        });
+    });
+
+    it("drops a \"<\" that starts no well-formed tag, keeping what follows as text", () => {
+        // <b c> has an attribute without a value
+        expect(parseXml("<a><b c>x</a>")).toMatchObject({ name: "a", children: [], text: "b c>x" });
+        expect(parseXml("<a>1 < 2</a>")).toMatchObject({ name: "a", text: "1  2" });
+        // An unclosed comment: a declaration up to the next ">", else dropped
+        expect(() => parseXml("<a><!-- x</a>")).toThrow("malformed XML");
+        expect(parseXml("<a>x</a><!-- y")).toMatchObject({ name: "a", text: "x" });
     });
 });
 
@@ -139,6 +165,18 @@ describe("tgz extraction", () => {
         await expect(extractTgz(chunked(gnuTgz([{ name: "r/a", data: "a" }, member])), out())).rejects.toThrow(/tar archive/);
         expect(existsSync(path.join(dir, "evil"))).toBe(false);
         expect(existsSync(path.join(out(), "r/link"))).toBe(false);
+    });
+
+    it("reads header numbers ended by spaces or NULs, and names with several trailing slashes", async () => {
+        const tar = gunzipSync(gnuTgz([{ name: "r//", type: "5" }, { name: "r/a", data: "abc" }]));
+        // The second header's size as old tars write it: space-padded, ended by a space
+        const header = tar.subarray(512);
+        header.write("         3 ", 124, "latin1");
+        header.fill(0x20, 148, 156);
+        const sum = header.subarray(0, 512).reduce((total, byte) => total + byte, 0);
+        header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "latin1");
+        expect(await extractTgz(chunked(gzipSync(tar)), out())).toEqual(["r/a"]);
+        expect(readFileSync(path.join(out(), "r/a"), "utf8")).toBe("abc");
     });
 
     it("rejects a file that is in the archive twice", async () => {

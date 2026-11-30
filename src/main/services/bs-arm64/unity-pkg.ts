@@ -22,42 +22,107 @@ export type ProgressCallback = (done: number, total: number) => void;
 
 type XmlElement = { name: string; attrs: Record<string, string>; children: XmlElement[]; text: string };
 
-const XML_TOKEN = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[([\s\S]*?)\]\]>|<![^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|([^<]+)/g;
-const XML_ATTR = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
 
 function decodeXml(text: string): string {
-    return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);/g, (whole, entity: string) => {
-        if (entity.startsWith("#x")) { return String.fromCodePoint(parseInt(entity.slice(2), 16)); }
-        if (entity.startsWith("#")) { return String.fromCodePoint(parseInt(entity.slice(1), 10)); }
+    return text.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-z]+);/g, (whole, entity: string) => {
+        if (entity.startsWith("#x")) { return String.fromCodePoint(Number.parseInt(entity.slice(2), 16)); }
+        if (entity.startsWith("#")) { return String.fromCodePoint(Number.parseInt(entity.slice(1), 10)); }
         return XML_ENTITIES[entity] ?? whole;
     });
+}
+
+type XmlToken =
+    | { kind: "open"; name: string; attrs: Record<string, string>; selfClosing: boolean }
+    | { kind: "close"; name: string }
+    /** Character data: text (entities decoded) or a CDATA section */
+    | { kind: "text"; text: string }
+    /** Comment, processing instruction or declaration */
+    | { kind: "other" };
+
+// Sticky: each matches only where the tokenizer is (lastIndex), so none scans ahead.
+const OPEN_TAG_NAME = /<([^\s/>]+)/y;
+const OPEN_TAG_ATTR = /\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
+const OPEN_TAG_END = /\s*(\/?)>/y;
+const CLOSE_TAG = /<\/([^\s>]+)\s*>/y;
+
+function stickyMatch(pattern: RegExp, xml: string, pos: number): RegExpExecArray | null {
+    pattern.lastIndex = pos;
+    return pattern.exec(xml);
+}
+
+/** start...end at pos (end being the first one after start): what is between, and where it ends. */
+function delimited(xml: string, pos: number, start: string, end: string): { inner: string; next: number } | null {
+    if (!xml.startsWith(start, pos)) { return null; }
+    const close = xml.indexOf(end, pos + start.length);
+    return close < 0 ? null : { inner: xml.slice(pos + start.length, close), next: close + end.length };
+}
+
+/** An opening or self-closing tag at pos: <name attr="value" attr='value' ... /> */
+function openTagAt(xml: string, pos: number): { token: XmlToken; next: number } | null {
+    const name = stickyMatch(OPEN_TAG_NAME, xml, pos);
+    if (!name) { return null; }
+    const attrs: Record<string, string> = {};
+    let next = pos + name[0].length;
+    for (let attr = stickyMatch(OPEN_TAG_ATTR, xml, next); attr; attr = stickyMatch(OPEN_TAG_ATTR, xml, next)) {
+        attrs[attr[1]] = decodeXml(attr[2] ?? attr[3]);
+        next += attr[0].length;
+    }
+    const end = stickyMatch(OPEN_TAG_END, xml, next);
+    if (!end) { return null; }
+    return { token: { kind: "open", name: name[1], attrs, selfClosing: !!end[1] }, next: next + end[0].length };
+}
+
+/** The markup at pos, which is a "<"; null if it isn't well-formed (the "<" is then dropped). */
+function markupAt(xml: string, pos: number): { token: XmlToken; next: number } | null {
+    const ignored = delimited(xml, pos, "<!--", "-->") ?? delimited(xml, pos, "<?", "?>");
+    if (ignored) { return { token: { kind: "other" }, next: ignored.next }; }
+    const cdata = delimited(xml, pos, "<![CDATA[", "]]>");
+    if (cdata) { return { token: { kind: "text", text: cdata.inner }, next: cdata.next }; }
+    const declaration = delimited(xml, pos, "<!", ">");
+    if (declaration) { return { token: { kind: "other" }, next: declaration.next }; }
+    const close = stickyMatch(CLOSE_TAG, xml, pos);
+    if (close) { return { token: { kind: "close", name: close[1] }, next: pos + close[0].length }; }
+    return openTagAt(xml, pos);
+}
+
+/** The tokens of xml, in order; a "<" that starts no well-formed markup is skipped. */
+function* xmlTokens(xml: string): Generator<XmlToken> {
+    let pos = 0;
+    while (pos < xml.length) {
+        if (xml[pos] === "<") {
+            const markup = markupAt(xml, pos);
+            if (markup) { yield markup.token; }
+            pos = markup ? markup.next : pos + 1;
+        } else {
+            const end = xml.indexOf("<", pos);
+            const next = end < 0 ? xml.length : end;
+            yield { kind: "text", text: decodeXml(xml.slice(pos, next)) };
+            pos = next;
+        }
+    }
+}
+
+/** Applies a token to the elements being built; stack[0] is the document, the last one the open element. */
+function addToken(stack: XmlElement[], token: XmlToken): void {
+    const top = stack.at(-1);
+    if (token.kind === "open") {
+        const element: XmlElement = { name: token.name, attrs: token.attrs, children: [], text: "" };
+        top.children.push(element);
+        if (!token.selfClosing) { stack.push(element); }
+    } else if (token.kind === "close") {
+        if (top.name !== token.name || stack.length === 1) { throw new Error(`malformed XML: unexpected </${token.name}>`); }
+        stack.pop();
+    } else if (token.kind === "text") {
+        top.text += token.text;
+    }
 }
 
 /** Just enough XML for a xar TOC: elements, attributes, text; no namespaces or DTDs. */
 export function parseXml(xml: string): XmlElement {
     const root: XmlElement = { name: "", attrs: {}, children: [], text: "" };
     const stack = [root];
-    for (const match of xml.matchAll(XML_TOKEN)) {
-        const [, cdata, closing, opening, attrText, selfClosing, text] = match;
-        const top = stack[stack.length - 1];
-        if (opening) {
-            const attrs: Record<string, string> = {};
-            for (const [, key, double, single] of (attrText ?? "").matchAll(XML_ATTR)) {
-                attrs[key] = decodeXml(double ?? single);
-            }
-            const element: XmlElement = { name: opening, attrs, children: [], text: "" };
-            top.children.push(element);
-            if (!selfClosing) { stack.push(element); }
-        } else if (closing) {
-            if (top.name !== closing || stack.length === 1) { throw new Error(`malformed XML: unexpected </${closing}>`); }
-            stack.pop();
-        } else if (cdata !== undefined) {
-            top.text += cdata;
-        } else if (text !== undefined) {
-            top.text += decodeXml(text);
-        }
-    }
+    for (const token of xmlTokens(xml)) { addToken(stack, token); }
     if (stack.length !== 1 || root.children.length !== 1) { throw new Error("malformed XML"); }
     return root.children[0];
 }
@@ -94,10 +159,11 @@ export function findPayload(tocXml: string): { offset: number; length: number; e
 
 function parseIntStrict(text: string, radix = 10): number {
     const trimmed = text.trim();
-    const valid = radix === 8 ? /^[0-7]+$/ : /^[0-9]+$/;
+    const valid = radix === 8 ? /^[0-7]+$/ : /^\d+$/;
     if (!valid.test(trimmed)) { throw new Error(`invalid number ${JSON.stringify(text)} in pkg`); }
-    const value = parseInt(trimmed, radix);
-    if (!Number.isSafeInteger(value)) { throw new Error(`number ${trimmed} too large in pkg`); }
+    const value = Number.parseInt(trimmed, radix);
+    // Only digits: a number that isn't a safe integer is too large
+    if (value > Number.MAX_SAFE_INTEGER) { throw new Error(`number ${trimmed} too large in pkg`); }
     return value;
 }
 
@@ -115,40 +181,50 @@ function insideDir(dir: string, rel: string): string | null {
     return target.startsWith(root + path.sep) ? target : null;
 }
 
-async function extractCpio(cpio: StreamReader, outDir: string, prefixes: readonly string[]): Promise<string[]> {
-    const extracted: string[] = [];
-    for (;;) {
+type CpioEntry = { name: string; mode: number; size: number };
+
+/**
+ * The members of the cpio archive, in order, up to its trailer. Whatever the loop body leaves
+ * unread of a member's data is skipped before the next member's header is read.
+ */
+function cpioEntries(cpio: StreamReader): AsyncIterable<CpioEntry> {
+    let dataEnd = cpio.pos; // where the data of the member before ends
+    const next = async (): Promise<IteratorResult<CpioEntry, undefined>> => {
+        await cpio.skip(dataEnd - cpio.pos, "cpio archive");
         const header = await cpio.readExactly(CPIO_HEADER_SIZE, "cpio archive");
         const magic = header.toString("latin1", 0, 6);
         if (magic !== "070707") { throw new Error(`bad cpio magic ${JSON.stringify(magic)}`); }
         const mode = parseIntStrict(header.toString("latin1", 18, 24), 8);
         const nameSize = parseIntStrict(header.toString("latin1", 59, 65), 8);
-        const fileSize = parseIntStrict(header.toString("latin1", 65, 76), 8);
+        const size = parseIntStrict(header.toString("latin1", 65, 76), 8);
         const nameBytes = await cpio.readExactly(nameSize, "cpio archive");
         const name = nameBytes.subarray(0, Math.max(nameSize - 1, 0)).toString("utf8");
-        if (name === "TRAILER!!!") { return extracted; }
+        if (name === "TRAILER!!!") { return { done: true, value: undefined }; }
+        dataEnd = cpio.pos + size;
+        return { done: false, value: { name, mode, size } };
+    };
+    return { [Symbol.asyncIterator]: () => ({ next }) };
+}
 
+async function extractCpio(cpio: StreamReader, outDir: string, prefixes: readonly string[]): Promise<string[]> {
+    const extracted: string[] = [];
+    for await (const { name, mode, size } of cpioEntries(cpio)) {
         const rel = name.startsWith("./") ? name.slice(2) : name;
         const target = wanted(rel, prefixes) && (mode & S_IFMT) === S_IFREG ? insideDir(outDir, rel) : null;
-        if (!target) {
-            await cpio.skip(fileSize, "cpio archive");
-            continue;
-        }
-        await mkdir(path.dirname(target), { recursive: true });
-        const file = await open(target, "w");
-        try {
-            let left = fileSize;
-            while (left > 0) {
-                const data = await cpio.readSome(Math.min(left, CHUNK));
-                if (!data.length) { throw new Error("unexpected end of cpio archive"); }
-                await file.write(data);
-                left -= data.length;
+        if (target) {
+            await mkdir(path.dirname(target), { recursive: true });
+            const file = await open(target, "w");
+            try {
+                for await (const data of cpio.piecesExactly(size, "cpio archive", CHUNK)) {
+                    await file.write(data);
+                }
+            } finally {
+                await file.close();
             }
-        } finally {
-            await file.close();
+            extracted.push(rel);
         }
-        extracted.push(rel);
     }
+    return extracted;
 }
 
 // --- xar -------------------------------------------------------------------------------------
@@ -156,14 +232,13 @@ async function extractCpio(cpio: StreamReader, outDir: string, prefixes: readonl
 /** The payload's bytes: first (already read), then the rest of its length from reader. */
 async function* payloadChunks(reader: StreamReader, first: Buffer, length: number, progress?: ProgressCallback): AsyncGenerator<Buffer> {
     yield first;
-    let left = length - first.length;
-    while (left > 0) {
-        const chunk = await reader.readSome(Math.min(CHUNK, left));
-        if (!chunk.length) { throw new Error("truncated payload"); }
-        left -= chunk.length;
-        progress?.(length - left, length);
+    let done = first.length;
+    for await (const chunk of reader.pieces(length - first.length, CHUNK)) {
+        done += chunk.length;
+        progress?.(done, length);
         yield chunk;
     }
+    if (done < length) { throw new Error("truncated payload"); }
 }
 
 /**

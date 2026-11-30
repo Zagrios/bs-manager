@@ -15,15 +15,14 @@ export class StreamReader {
 
     /** Next chunk into pending (which must be empty); false at the end of the stream. */
     private async fill(): Promise<boolean> {
-        while (!this.ended && !this.pending.length) {
-            const next = await this.chunks.next();
-            if (next.done) {
-                this.ended = true;
-            } else {
-                this.pending = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
-            }
+        if (this.ended || this.pending.length) { return this.pending.length > 0; }
+        const next = await this.chunks.next();
+        if (next.done) {
+            this.ended = true;
+        } else {
+            this.pending = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
         }
-        return this.pending.length > 0;
+        return this.fill(); // the source may deliver empty chunks
     }
 
     private take(n: number): Buffer {
@@ -39,15 +38,36 @@ export class StreamReader {
         return this.take(n);
     }
 
+    /**
+     * The next n bytes as they arrive, in pieces of at most maxPiece; fewer only at the end of the
+     * stream. Each piece is read when the loop over them asks for it.
+     */
+    public pieces(n: number, maxPiece = n): AsyncIterable<Buffer> {
+        let left = n;
+        const next = async (): Promise<IteratorResult<Buffer, undefined>> => {
+            if (left <= 0) { return { done: true, value: undefined }; }
+            const piece = await this.readSome(Math.min(left, maxPiece));
+            if (!piece.length) { return { done: true, value: undefined }; }
+            left -= piece.length;
+            return { done: false, value: piece };
+        };
+        return { [Symbol.asyncIterator]: () => ({ next }) };
+    }
+
+    /** Like pieces, but an error naming what was truncated if the stream ends before n bytes. */
+    public async *piecesExactly(n: number, what: string, maxPiece = n): AsyncGenerator<Buffer> {
+        let left = n;
+        for await (const piece of this.pieces(n, maxPiece)) {
+            left -= piece.length;
+            yield piece;
+        }
+        if (left > 0) { throw new Error(`unexpected end of ${what}`); }
+    }
+
     /** Up to n bytes; fewer only at the end of the stream. */
     public async read(n: number): Promise<Buffer> {
         const parts: Buffer[] = [];
-        let left = n;
-        while (left > 0 && (this.pending.length || await this.fill())) {
-            const part = this.take(left);
-            parts.push(part);
-            left -= part.length;
-        }
+        for await (const part of this.pieces(n)) { parts.push(part); }
         return parts.length === 1 ? parts[0] : Buffer.concat(parts);
     }
 
@@ -60,11 +80,8 @@ export class StreamReader {
 
     public async skip(n: number, what: string): Promise<void> {
         let left = n;
-        while (left > 0) {
-            const data = await this.readSome(left);
-            if (!data.length) { throw new Error(`unexpected end of ${what}`); }
-            left -= data.length;
-        }
+        for await (const piece of this.pieces(n)) { left -= piece.length; }
+        if (left > 0) { throw new Error(`unexpected end of ${what}`); }
     }
 
     public async skipTo(pos: number, what: string): Promise<void> {

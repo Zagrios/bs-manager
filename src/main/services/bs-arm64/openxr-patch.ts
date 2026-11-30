@@ -117,17 +117,11 @@ const DLL_RENAMES: Record<string, string> = {
 };
 const EXPECTED_PATCHES = ["LoadPackagedLibrary", "MSVCP140_APP.dll", "VCRUNTIME140_APP.dll"];
 
-/**
- * The patched DLL. Throws if the import layout isn't the one we know, rather than returning a DLL
- * that would fail at load time.
- */
-export function patchUnityOpenXr(dll: Buffer): Buffer {
-    const data = Buffer.from(dll);
-    let pe: PeImage;
-    let imports: ImportedDll[];
+/** The image and its imports; a file shorter than its headers say is "not a valid PE file". */
+function readImports(data: Buffer): { pe: PeImage; imports: ImportedDll[] } {
     try {
-        pe = new PeImage(data);
-        imports = pe.imports();
+        const pe = new PeImage(data);
+        return { pe, imports: pe.imports() };
     } catch (error) {
         // Buffer reads past the end throw ERR_OUT_OF_RANGE / ERR_BUFFER_OUT_OF_BOUNDS
         if ((error as NodeJS.ErrnoException).code?.startsWith?.("ERR_")) {
@@ -135,10 +129,13 @@ export function patchUnityOpenXr(dll: Buffer): Buffer {
         }
         throw error;
     }
-    if (pe.machine !== IMAGE_FILE_MACHINE_ARM64) {
-        throw new Error(`expected an ARM64 image, got machine 0x${pe.machine.toString(16)}`);
-    }
+}
 
+/**
+ * Rewrites the UWP imports in data, in place. Returns what it patched: the renamed DLLs and
+ * "LoadPackagedLibrary".
+ */
+function patchImports(data: Buffer, pe: PeImage, imports: ImportedDll[]): Set<string> {
     /** Replace the string old at rva with new, padded with NUL bytes to the same length. */
     const overwrite = (rva: number, oldName: string, newName: string) => {
         const off = pe.offset(rva);
@@ -168,8 +165,21 @@ export function patchUnityOpenXr(dll: Buffer): Buffer {
             }
         }
     }
+    return patched;
+}
+
+/**
+ * The patched DLL. Throws if the import layout isn't the one we know, rather than returning a DLL
+ * that would fail at load time.
+ */
+export function patchUnityOpenXr(dll: Buffer): Buffer {
+    const data = Buffer.from(dll);
+    const { pe, imports } = readImports(data);
+    if (pe.machine !== IMAGE_FILE_MACHINE_ARM64) {
+        throw new Error(`expected an ARM64 image, got machine 0x${pe.machine.toString(16)}`);
+    }
     // In code unit order, like EXPECTED_PATCHES
-    const done = [...patched].sort(compareCodeUnits);
+    const done = [...patchImports(data, pe, imports)].sort(compareCodeUnits);
     if (done.join("\n") !== EXPECTED_PATCHES.join("\n")) {
         throw new Error(`unexpected import layout; patched only ${JSON.stringify(done)}`);
     }
