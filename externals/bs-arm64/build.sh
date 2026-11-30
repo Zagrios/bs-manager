@@ -40,6 +40,11 @@ WINE_TOOLS=$DEPS/wine-tools
 
 log() { printf '\n==> %s\n' "$*"; }
 
+# curl for every download: HTTPS only (TLS 1.2+), also after redirects
+download() {
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$@"
+}
+
 # Mark a PE file as a Wine builtin so Wine resolves it through WINEDLLPATH and loads
 # its unix half (<name>.so) from there.
 mark_wine_builtin() { # <dll>
@@ -66,7 +71,7 @@ step_toolchain() {
     [[ -x "$CC" ]] && return 0
     log "llvm-mingw $LLVM_MINGW_VERSION ($HOST_ARCH host)"
     local name=llvm-mingw-$LLVM_MINGW_VERSION-ucrt-ubuntu-22.04-$HOST_ARCH
-    curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$name.tar.xz" | tar xJ -C "$DEPS"
+    download "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$name.tar.xz" | tar xJ -C "$DEPS"
     mv "$DEPS/$name" "$TC"
 }
 
@@ -80,11 +85,11 @@ step_fetch() {
         git -C "$DEPS/dxvk" submodule update -q --init --recursive
     fi
     [[ -d "$DEPS/OpenXR-SDK/.git" ]] || git clone -q --depth 1 --branch "$OPENXR_SDK_TAG" https://github.com/KhronosGroup/OpenXR-SDK.git "$DEPS/OpenXR-SDK"
-    [[ -d "$DEPS/zlib-$ZLIB_VERSION" ]] || curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar xz -C "$DEPS"
+    [[ -d "$DEPS/zlib-$ZLIB_VERSION" ]] || download "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar xz -C "$DEPS"
     git_fetch_commit https://github.com/nike4613/BeatSaber-IPA-Reloaded.git "$BSIPA_COMMIT" "$DEPS/bsipa"
-    [[ -f "$DEPS/zlib-helper.c" ]] || curl -fsSL -o "$DEPS/zlib-helper.c" \
+    [[ -f "$DEPS/zlib-helper.c" ]] || download -o "$DEPS/zlib-helper.c" \
         "https://raw.githubusercontent.com/Unity-Technologies/mono/$UNITY_MONO_COMMIT/support/zlib-helper.c"
-    [[ -f "$DEPS/mono-LICENSE" ]] || curl -fsSL -o "$DEPS/mono-LICENSE" \
+    [[ -f "$DEPS/mono-LICENSE" ]] || download -o "$DEPS/mono-LICENSE" \
         "https://raw.githubusercontent.com/Unity-Technologies/mono/$UNITY_MONO_COMMIT/LICENSE"
 }
 
@@ -315,7 +320,7 @@ step_monomod() {
     local src=$DEPS/monomod-core-$MONOMOD_CORE_VERSION pkg
     mkdir -p "$src"
     pkg=$src/monomod.core.$MONOMOD_CORE_VERSION.nupkg
-    [[ -f "$pkg" ]] || curl -fsSL -o "$pkg" \
+    [[ -f "$pkg" ]] || download -o "$pkg" \
         "https://api.nuget.org/v3-flatcontainer/monomod.core/$MONOMOD_CORE_VERSION/monomod.core.$MONOMOD_CORE_VERSION.nupkg"
     printf '%s  %s\n' "$MONOMOD_CORE_SHA256" "$pkg" | sha256sum -c -
     python3 - "$pkg" "$OUT/MonoMod.Core.dll" "$src/LICENSE" <<'PY'
