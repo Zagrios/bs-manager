@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { lastValueFrom, Observable } from "rxjs";
 import Tippy from "@tippyjs/react";
 import { BSVersion } from "shared/bs-version.interface";
+import { errorMessage } from "shared/helpers/error.helpers";
 import {
     BS_ARM64_SOURCE_URL,
     BsArm64Progress,
@@ -94,7 +95,7 @@ export function NativeArm64Panel({ version }: Readonly<Props>) {
             },
             error: (e: { code?: string; message?: string; data?: unknown }) => {
                 setAction(undefined);
-                setLogLines(lines => [...lines, e?.message ?? String(e)]);
+                setLogLines(lines => [...lines, errorMessage(e)]);
                 const code = e?.code?.startsWith("BS_ARM64_") ? e.code : "BS_ARM64_INSTALLER_FAILED";
                 notification.notifyError({
                     title: `pages.version-viewer.arm64.errors.${code}`,

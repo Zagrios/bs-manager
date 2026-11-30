@@ -74,9 +74,10 @@ export class BSLauncherService {
             next: event => {
                 if(event.type === BSLaunchEvent.BS_ARM64_PROGRESS){
                     const { step, percent } = event.data as { step: BsArm64InstallStep; percent: number };
+                    const stepLabel = this.i18n.translate(`notifications.bs-launch.arm64-steps.${step}`);
                     arm64Progress$?.next({
                         progression: Math.max(1, percent),
-                        label: `${this.i18n.translate(`notifications.bs-launch.arm64-steps.${step}`)} ${percent}%`,
+                        label: `${stepLabel} ${percent}%`,
                     });
                     return;
                 }

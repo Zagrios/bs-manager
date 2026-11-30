@@ -6,6 +6,7 @@ import { InstallationLocationService } from "./installation-location.service";
 import { StaticConfigurationService } from "./static-configuration.service";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { tryit } from "shared/helpers/error.helpers";
+import { compareCodeUnits } from "shared/helpers/string.helpers";
 import { BSLaunchError } from "shared/models/bs-launch";
 import { BsmShellLog, bsmExec } from "main/helpers/os.helpers";
 import { buildLinuxDesktopEntry } from "main/helpers/launch-shortcut.helpers";
@@ -146,18 +147,16 @@ export class LinuxService {
 
     /** ARM64 Proton installs (with files/bin-arm64/wine) in the steamapps/common of the given Steam libraries. */
     public async findArm64ProtonFolders(libraries: string[]): Promise<{ folder: string; build?: string }[]> {
-        const found: { folder: string; build?: string }[] = [];
-        for (const library of new Set(libraries)) {
+        // Libraries in the given order, folders in each sorted
+        const found = await Promise.all([...new Set(libraries)].map(async library => {
             const common = path.join(library, "steamapps", "common");
-            const names = await fs.readdir(common).catch((): string[] => []);
-            for (const name of names.sort()) {
-                const folder = path.join(common, name);
-                if (this.isExecutableFile(path.join(folder, this.PROTON_BINARY_PREFIX)) && this.isExecutableFile(path.join(folder, this.ARM64_WINE_BINARY))) {
-                    found.push({ folder, build: this.getProtonBuild(folder) });
-                }
-            }
-        }
-        return found;
+            const names: string[] = await fs.readdir(common).catch((): string[] => []);
+            return names.sort(compareCodeUnits)
+                .map(name => path.join(common, name))
+                .filter(folder => this.isExecutableFile(path.join(folder, this.PROTON_BINARY_PREFIX)) && this.isExecutableFile(path.join(folder, this.ARM64_WINE_BINARY)))
+                .map(folder => ({ folder, build: this.getProtonBuild(folder) }));
+        }));
+        return found.flat();
     }
 
     private isExecutableFile(filePath: string): boolean {

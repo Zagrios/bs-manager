@@ -22,7 +22,7 @@ import {
 import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { BSLaunchError, BSLaunchEvent, BSLaunchEventData, BSLaunchWarning } from "shared/models/bs-launch";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
-import { tryit } from "shared/helpers/error.helpers";
+import { errorMessage, tryit } from "shared/helpers/error.helpers";
 import { IS_FLATPAK } from "main/constants";
 import {
     BsArm64Environment,
@@ -100,7 +100,7 @@ export function toBsArm64CustomError(error: unknown): CustomError {
         const { code }: { code: unknown } = error;
         return new CustomError(error.message, BsArm64Error.INSTALLER_FAILED, isBsArm64InstallerErrorCode(code) ? code : undefined);
     }
-    return new CustomError((error as Error)?.message ?? String(error), BsArm64Error.INSTALLER_FAILED);
+    return new CustomError(errorMessage(error), BsArm64Error.INSTALLER_FAILED);
 }
 
 // Developer overrides, to test a runtime before it is released: a catalog (file path or URL)

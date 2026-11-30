@@ -72,7 +72,9 @@ const PLAIN_SHELL_WORD = /^[\w@%+=:,./-]+$/;
 
 /** One argument for the bash command line the launch runs; quoted like BSManager's other paths. */
 export function shellQuote(arg: string): string {
-    return PLAIN_SHELL_WORD.test(arg) ? arg : `"${arg.replace(/["\\$`]/g, "\\$&")}"`;
+    if (PLAIN_SHELL_WORD.test(arg)) { return arg; }
+    const escaped = arg.replace(/["\\$`]/g, String.raw`\$&`);
+    return `"${escaped}"`;
 }
 
 /**
