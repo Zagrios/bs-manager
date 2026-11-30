@@ -362,7 +362,7 @@ describe("install / uninstall", () => {
             getProtonFolder: () => device.proton,
             getCompatDataPath: () => device.prefix,
         };
-        internals.localVersions = { getVersionPath: async () => device.instance };
+        internals.localVersions = { getInstalledVersionPath: async () => device.instance };
         internals.env = {};
         internals.host = localHostAccess(device.proc);
         jest.spyOn(service as any, "cacheDir").mockReturnValue(device.cache);

@@ -228,7 +228,7 @@ export class BsArm64Service {
     private constructor() {}
 
     public async getStatus(version: BSVersion): Promise<BsArm64Status> {
-        const versionPath = await this.localVersions.getVersionPath(version);
+        const versionPath = await this.localVersions.getInstalledVersionPath(version);
         const release = await this.readInstalledRelease(versionPath);
         const state = await this.instanceState(versionPath);
         const status: BsArm64Status = {
@@ -315,7 +315,7 @@ export class BsArm64Service {
             const progress = (p: BsArm64Progress) => obs.next(p);
             this.oneAtATime(async () => {
                 await this.removeCacheLeftovers();
-                const versionPath = await this.localVersions.getVersionPath(version);
+                const versionPath = await this.localVersions.getInstalledVersionPath(version);
                 const runtime = await this.prepareRuntime(progress);
                 await installBsArm64Runtime(versionPath, {
                     ...await this.environment(),
@@ -346,7 +346,7 @@ export class BsArm64Service {
         return new Observable<BsArm64Progress>(obs => {
             const progress = (p: BsArm64Progress) => obs.next(p);
             this.oneAtATime(async () => {
-                const versionPath = await this.localVersions.getVersionPath(version);
+                const versionPath = await this.localVersions.getInstalledVersionPath(version);
                 if (!keepChoice) {
                     await this.setWantsNative(versionPath, false);
                 }
@@ -369,7 +369,7 @@ export class BsArm64Service {
      * Install again so the instance gets the ARM64 ones.
      */
     public async reapplyAfterBsipaChange(version: BSVersion): Promise<void> {
-        const versionPath = await this.localVersions.getVersionPath(version);
+        const versionPath = await this.localVersions.getInstalledVersionPath(version);
         if (!(await this.instanceState(versionPath)).installed) {
             return;
         }
