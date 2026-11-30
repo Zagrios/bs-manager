@@ -782,6 +782,30 @@ describe("installs and uninstalls", () => {
     });
 });
 
+describe("cache leftovers", () => {
+    it("are removed before an install: partial downloads and staging folders only", async () => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "bsm-arm64-cache-"));
+        try {
+            (BsArm64Service as unknown as { instance?: BsArm64Service }).instance = undefined;
+            const service = BsArm64Service.getInstance() as unknown as Record<string, unknown> & { removeCacheLeftovers(): Promise<void> };
+            service.installLocation = { cachePath: () => root };
+            const cache = path.join(root, "bs-arm64");
+            await fs.outputFile(path.join(cache, "bs-arm64-0.5.0.tar.gz.1234.part"), "partial");
+            await fs.outputFile(path.join(cache, "bs-arm64-0.5.0.1234.tmp", "runtime.json"), "{}");
+            await fs.outputFile(path.join(cache, "downloads", "5678.part"), "partial");
+            await fs.outputFile(path.join(cache, "bs-arm64-0.5.0-proton-11.0-3", "runtime.json"), "{}");
+            await fs.outputFile(path.join(cache, "bs-arm64-releases.json"), "[]");
+
+            await service.removeCacheLeftovers();
+
+            expect((await fs.readdir(cache)).sort()).toEqual(["bs-arm64-0.5.0-proton-11.0-3", "bs-arm64-releases.json", "downloads"]);
+            expect(await fs.readdir(path.join(cache, "downloads"))).toEqual([]);
+        } finally {
+            await fs.remove(root);
+        }
+    });
+});
+
 describe("pickArm64ProtonFolder", () => {
     const catalog = [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") })];
     const experimental = { folder: "/s/common/Proton Experimental (ARM64)", build: "proton-experimental-arm64" };

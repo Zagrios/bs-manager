@@ -314,6 +314,7 @@ export class BsArm64Service {
         return new Observable<BsArm64Progress>(obs => {
             const progress = (p: BsArm64Progress) => obs.next(p);
             this.oneAtATime(async () => {
+                await this.removeCacheLeftovers();
                 const versionPath = await this.localVersions.getVersionPath(version);
                 const runtime = await this.prepareRuntime(progress);
                 await installBsArm64Runtime(versionPath, {
@@ -518,6 +519,20 @@ export class BsArm64Service {
         } catch (error) {
             throw CustomError.fromError(error as Error, BSLaunchError.BS_ARM64_RESTORE_FAILED);
         }
+    }
+
+    /**
+     * Removes what an install interrupted by a crash or a closed BSManager left in the cache: partial
+     * downloads (*.part, up to ~500 MB) and staging folders (*.tmp). Only called from oneAtATime,
+     * so no install is using them.
+     */
+    private async removeCacheLeftovers(): Promise<void> {
+        const dirs = [this.cacheDir(), path.join(this.cacheDir(), "downloads")];
+        const leftovers = await Promise.all(dirs.map(async dir => {
+            const names = await fs.readdir(dir).catch((): string[] => []);
+            return names.filter(name => /\.(part|tmp)$/.test(name)).map(name => path.join(dir, name));
+        }));
+        await Promise.all(leftovers.flat().map(file => fs.remove(file).catch(error => log.warn("Could not remove", file, error))));
     }
 
     /** Runs `change` once every install and uninstall started before it has ended. */
