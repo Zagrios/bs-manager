@@ -8,8 +8,6 @@ export const LaunchMods = {
     EDITOR: "editor",
     PROTON_LOGS: "proton_logs",
     PARALLEL_VIEWS: "parallel_views",
-    // Eye-tracked foveated rendering on the Steam Frame (ARM64 Linux)
-    FOVEATED_RENDERING: "foveated_rendering",
     // Turns off Adaptive SFX and Screen Distortion on the Steam Frame (ARM64 Linux) before each launch
     FRAME_PERFORMANCE_SETTINGS: "frame_performance_settings",
 } as const;

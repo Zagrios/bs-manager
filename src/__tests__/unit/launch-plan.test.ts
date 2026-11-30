@@ -178,36 +178,12 @@ describe("planLaunch", () => {
         {
             name: "Linux, a native ARM64 instance without Steam's reaper runs Proton directly",
             machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
-            request: { ...request({ launchMods: ["foveated_rendering"] }), bsArm64Launch: nativePlan({ wrapper: [], foveation: true }) },
+            request: { ...request({}), bsArm64Launch: nativePlan({ wrapper: [], foveation: true }) },
             plan: {
                 cmdlet: `/proton/proton run "${EXE}"`,
                 args: [],
-                // Foveated rendering comes from the plan (planNativeLaunch's foveation), not from the x64 runtime's variables
+                // Foveated rendering comes from the plan (planNativeLaunch's foveation)
                 env: { ...BASE_ENV, ...STEAM_IDS, ...NATIVE_ENV },
-            },
-        },
-        {
-            name: "Linux, foveated rendering on the x64 build with ARM64 Proton enables Valve's layers",
-            machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
-            request: request({ launchMods: ["foveated_rendering"] }),
-            plan: {
-                cmdlet: `"/proton/proton" run "${EXE}"`,
-                args: [],
-                env: {
-                    ...BASE_ENV, ...STEAM_IDS, ...PROTON_ENV,
-                    FDM_DEBUG: "enable",
-                    VK_INSTANCE_LAYERS: "VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection",
-                },
-            },
-        },
-        {
-            name: "Linux, foveated rendering is ignored with x64 Proton, where the layers don't exist",
-            machine: { platform: "linux" },
-            request: request({ launchMods: ["foveated_rendering"] }),
-            plan: {
-                cmdlet: `"/proton/proton" run "${EXE}"`,
-                args: [],
-                env: { ...BASE_ENV, ...STEAM_IDS, ...PROTON_ENV },
             },
         },
     ])("$name", async ({ machine, request: launchRequest, plan }) => {

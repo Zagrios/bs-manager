@@ -126,8 +126,6 @@
                 "proton-logs-description": "启用此 Beat Saber 安装的质子日志，路径为\"{versionPath}\"。",
                 "parallel-views": "平行视角",
                 "parallel-views-description": "对于 Monado，将 OXR_PARALLEL_VIEWS 设置为 1。它可以修复渲染问题，但可能会裁剪部分视野（FOV）。",
-                "foveated-rendering": "Foveated rendering",
-                "foveated-rendering-description": "Steam Frame only. Renders the area you look at in full detail and the edges at lower resolution, which saves GPU time and battery. Native ARM64 versions also follow Steam's Foveated Rendering switch (Properties → Performance).",
                 "frame-performance-settings": "Steam Frame performance settings",
                 "frame-performance-settings-description": "Turns off Adaptive SFX and Screen Distortion before each launch: the two game settings that cost the most performance on the Steam Frame. Turning this option off puts both back to the game's defaults."
             },

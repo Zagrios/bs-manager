@@ -375,8 +375,7 @@ export class BsArm64Service {
      *    failed: puts the x64 files back and reports BS_ARM64_FALLBACK. The choice is kept, so the
      *    next launch after the catalog supports this Proton is native again.
      *  - native not wanted: makes sure the x64 files are in place
-     * The FOVEATED_RENDERING launch mod turns foveated rendering on; without it, the game follows
-     * Beat Saber's Foveated Rendering switch in Steam.
+     * Foveated rendering follows Beat Saber's Foveated Rendering switch in Steam.
      */
     public async prepareLaunch(
         version: BSVersion,
@@ -422,7 +421,7 @@ export class BsArm64Service {
         }
 
         try {
-            return await this.planLaunch(versionPath, launchMods);
+            return await this.planLaunch(versionPath);
         } catch (error) {
             log.error("Could not plan the native ARM64 launch, launching the x64 build", error);
             await this.fallBackToX64(version, versionPath, toBsArm64CustomError(error).data ?? (error as Error)?.message, onEvent);
@@ -451,7 +450,7 @@ export class BsArm64Service {
     }
 
     /** The command and environment that start the installed native build. */
-    private async planLaunch(versionPath: string, launchMods: LaunchMod[]): Promise<NativeLaunchPlan> {
+    private async planLaunch(versionPath: string): Promise<NativeLaunchPlan> {
         const { protonPath, compatDataPath, steamRoot } = await this.environment();
         const plan = await planNativeLaunch({
             instancePath: versionPath,
@@ -459,7 +458,6 @@ export class BsArm64Service {
             compatDataPath,
             steamRoot,
             mods: true,
-            foveation: launchMods.includes(LaunchMods.FOVEATED_RENDERING) ? true : null,
             baseEnv: this.env,
             steamFiles: this.host,
         });

@@ -145,8 +145,9 @@ the Frame's non-VR frame limiter applies. On top of the inherited environment it
 BSManager's launcher runs `reaper … -- <Proton>/proton run "<instance>/Beat Saber.exe"` where an x64
 launch runs `proton run`: a user's launch options wrap the whole command (`gamemoderun %command%`),
 and its game arguments (`fpfc`, …) follow it. On top of the plan's environment come the launch mods'
-(`PROTON_LOG`, `OXR_PARALLEL_VIEWS`, FPFC's). The "Foveated rendering" launch mod turns foveated
-rendering on; without it, Beat Saber's switch in Steam decides. BSManager doesn't use `debug`.
+(`PROTON_LOG`, `OXR_PARALLEL_VIEWS`, FPFC's), then the variables in the user's launch command
+(`FDM_DEBUG=enable,lo %command%`). Foveated rendering follows Beat Saber's switch in Steam.
+BSManager doesn't use `debug`.
 
 ## In the Flatpak
 

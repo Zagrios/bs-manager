@@ -39,13 +39,6 @@ function launchModsEnv(launchMods: LaunchMod[], gameFolder: string): Record<stri
     };
 }
 
-// Valve's eye-tracked foveated rendering for the x64 build on the Steam Frame, as Steam sets it up.
-// Native ARM64 instances get it from their launch plan (planNativeLaunch's foveation) instead.
-const FOVEATED_RENDERING_ENV = {
-    FDM_DEBUG: "enable",
-    VK_INSTANCE_LAYERS: "VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection",
-};
-
 export function protonRuntime(config: ProtonConfig): GameRuntime {
     const proton = config.nixOS
         ? `steam-run "${config.protonPath}"`
@@ -70,8 +63,6 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
             // Fix reflections in Monado
             "OXR_NO_TEXTURE_SOURCE_ALPHA": "1",
             ...launchModsEnv(launchMods, gameFolder),
-            // The layers only exist on the Frame: elsewhere they'd stop the game from starting
-            ...(config.arm64 && launchMods.includes(LaunchMods.FOVEATED_RENDERING) ? FOVEATED_RENDERING_ENV : {}),
         }),
     };
 }

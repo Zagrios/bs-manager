@@ -126,8 +126,6 @@
                 "proton-logs-description": "Habilita a gravação de logs do proton para essa instalação do Beat Saber Saber em \"{versionPath}\".",
                 "parallel-views": "Visões paralelas",
                 "parallel-views-description": "Para o Monado, define OXR_PARALLEL_VIEWS como 1. Isso pode corrigir problemas de renderização, mas pode cortar partes do seu campo de visão (FOV).",
-                "foveated-rendering": "Foveated rendering",
-                "foveated-rendering-description": "Steam Frame only. Renders the area you look at in full detail and the edges at lower resolution, which saves GPU time and battery. Native ARM64 versions also follow Steam's Foveated Rendering switch (Properties → Performance).",
                 "frame-performance-settings": "Steam Frame performance settings",
                 "frame-performance-settings-description": "Turns off Adaptive SFX and Screen Distortion before each launch: the two game settings that cost the most performance on the Steam Frame. Turning this option off puts both back to the game's defaults."
             },

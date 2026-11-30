@@ -246,17 +246,6 @@ export function LaunchSlide({ version }: Props) {
                 onPinChange: (pinned) => togglePinnedLaunchMod(pinned, LaunchMods.PARALLEL_VIEWS),
             },
             {
-                id: LaunchMods.FOVEATED_RENDERING,
-                label: t("pages.version-viewer.launch-mods.foveated-rendering"),
-                description: t("pages.version-viewer.launch-mods.foveated-rendering-description"),
-                active: activeLaunchMods.includes(LaunchMods.FOVEATED_RENDERING),
-                pinned: pinnedLaunchMods.includes(LaunchMods.FOVEATED_RENDERING),
-                // Steam Frame only: Valve's foveation layers don't exist elsewhere
-                visible: isLinuxArm64(),
-                onChange: (checked) => toggleActiveLaunchMod(checked, LaunchMods.FOVEATED_RENDERING),
-                onPinChange: (pinned) => togglePinnedLaunchMod(pinned, LaunchMods.FOVEATED_RENDERING),
-            },
-            {
                 id: LaunchMods.FRAME_PERFORMANCE_SETTINGS,
                 label: t("pages.version-viewer.launch-mods.frame-performance-settings"),
                 description: t("pages.version-viewer.launch-mods.frame-performance-settings-description"),
@@ -275,8 +264,7 @@ export function LaunchSlide({ version }: Props) {
         const launch$ = bsLauncherService.launch({
             version,
             launchMods: activeLaunchMods
-                .filter(mod => Object.values(LaunchMods).includes(mod as LaunchMod))
-                .filter(mod => mod !== LaunchMods.FOVEATED_RENDERING || isLinuxArm64()) as LaunchMod[],
+                .filter(mod => Object.values(LaunchMods).includes(mod as LaunchMod)) as LaunchMod[],
             command: [command, ...customLaunchModsArgs].filter(Boolean).join(" ").trim(),
         });
 

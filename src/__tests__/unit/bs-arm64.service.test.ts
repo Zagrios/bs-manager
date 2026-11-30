@@ -521,8 +521,7 @@ describe("install / uninstall", () => {
             expect(downloads).toEqual([URL]);
         });
 
-        it("turns foveated rendering on with the launch mod, else follows Steam's switch", async () => {
-            expect((await prepare(["foveated_rendering"])).foveation).toBe(true);
+        it("follows Steam's Foveated Rendering switch", async () => {
             expect((await prepare()).foveation).toBe(false);
             device.setFoveation(true);
             expect((await prepare()).foveation).toBe(true);

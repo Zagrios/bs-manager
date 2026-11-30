@@ -303,11 +303,11 @@ describe("SteamLauncherService launch events and plan", () => {
             bsArm64Events: [{ type: BSLaunchEvent.BS_ARM64_PREPARING }],
         });
 
-        const options = steamVersion({ command: "gamemoderun %command%", launchMods: ["foveated_rendering"] });
+        const options = steamVersion({ command: "gamemoderun %command%", launchMods: [] });
         const { done, events } = launch(service, options);
         await completeUntracked(wrapper, done);
 
-        expect(ports.bsArm64.prepareLaunch).toHaveBeenCalledWith(options.version, BS_FOLDER, ["foveated_rendering"], expect.any(Function));
+        expect(ports.bsArm64.prepareLaunch).toHaveBeenCalledWith(options.version, BS_FOLDER, [], expect.any(Function));
         // Repairing or updating the native build is reported before the game starts
         expect(events.map(e => e.type)).toEqual(expect.arrayContaining([BSLaunchEvent.BS_ARM64_PREPARING, BSLaunchEvent.BS_LAUNCHING]));
         expect(events.findIndex(e => e.type === BSLaunchEvent.BS_ARM64_PREPARING))

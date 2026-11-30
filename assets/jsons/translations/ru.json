@@ -126,8 +126,6 @@
                 "proton-logs-description": "Включает запись логов Proton для этой установки Beat Saber в \"{versionPath}\".",
                 "parallel-views": "Параллельный вывод изображений",
                 "parallel-views-description": "Опция Monado. Устанавливает параметр OXR_PARALLEL_VIEWS в значение 1. Это может исправить проблемы рендеринга, но может обрезать угол обзора (FOV).",
-                "foveated-rendering": "Foveated rendering",
-                "foveated-rendering-description": "Steam Frame only. Renders the area you look at in full detail and the edges at lower resolution, which saves GPU time and battery. Native ARM64 versions also follow Steam's Foveated Rendering switch (Properties → Performance).",
                 "frame-performance-settings": "Steam Frame performance settings",
                 "frame-performance-settings-description": "Turns off Adaptive SFX and Screen Distortion before each launch: the two game settings that cost the most performance on the Steam Frame. Turning this option off puts both back to the game's defaults."
             },
