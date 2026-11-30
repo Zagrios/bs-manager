@@ -629,7 +629,10 @@
                     "warning": "Um ou mais mods não foram instalados.",
                     "errors": {
                         "no-mods": "Nenhum mod para instalar.",
-                        "cannot-install-bsipa": "Instalação BSIPA falhou 😨"
+                        "cannot-install-bsipa": "Instalação BSIPA falhou 😨",
+                        "bsipa-not-a-unity-game": "This version's game files are incomplete, so BSIPA can't be installed. Try reinstalling the version.",
+                        "bsipa-missing-package": "The BSIPA download is incomplete. Please try again.",
+                        "bsipa-unknown-package-layout": "This BSIPA version is laid out differently from the ones BSManager knows how to install. Please update BSManager."
                     }
                 }
             },
@@ -639,7 +642,8 @@
                 },
                 "msg": {
                     "errors": {
-                        "no-mods": "Esse mod não está instalado 😑"
+                        "no-mods": "Esse mod não está instalado 😑",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },
@@ -651,7 +655,8 @@
                     "success": "Todos os mods foram desinstalados.",
                     "errors": {
                         "no-mods": "Nenhum mod está instalado nessa versão 😑",
-                        "no-wineprefix": "Não foi possível encontrar o caminho WINEPREFIX do BSManager. Por favor, inicie o Beat Saber no BSManager primeiro."
+                        "no-wineprefix": "Não foi possível encontrar o caminho WINEPREFIX do BSManager. Por favor, inicie o Beat Saber no BSManager primeiro.",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },

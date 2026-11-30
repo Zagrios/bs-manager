@@ -629,7 +629,10 @@
                     "warning": "하나 이상의 모드를 설치하지 못했습니다.",
                     "errors": {
                         "no-mods": "설치할 모드가 없습니다.",
-                        "cannot-install-bsipa": "BSIPA를 설치할 수 없습니다 😨"
+                        "cannot-install-bsipa": "BSIPA를 설치할 수 없습니다 😨",
+                        "bsipa-not-a-unity-game": "This version's game files are incomplete, so BSIPA can't be installed. Try reinstalling the version.",
+                        "bsipa-missing-package": "The BSIPA download is incomplete. Please try again.",
+                        "bsipa-unknown-package-layout": "This BSIPA version is laid out differently from the ones BSManager knows how to install. Please update BSManager."
                     }
                 }
             },
@@ -639,7 +642,8 @@
                 },
                 "msg": {
                     "errors": {
-                        "no-mods": "설치된 모드가 없습니다 😑"
+                        "no-mods": "설치된 모드가 없습니다 😑",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },
@@ -651,7 +655,8 @@
                     "success": "모든 모드가 제거되었습니다.",
                     "errors": {
                         "no-mods": "이 버전에 설치된 모드가 없습니다 😑",
-                        "no-wineprefix": "BSManager WINEPREFIX 경로를 찾을 수 없습니다. 먼저 BSManager에서 Beat Saber를 실행하세요."
+                        "no-wineprefix": "BSManager WINEPREFIX 경로를 찾을 수 없습니다. 먼저 BSManager에서 Beat Saber를 실행하세요.",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },

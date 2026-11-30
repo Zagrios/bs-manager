@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "fs-extra";
 import log from "electron-log";
-import { backupName, BsipaInstallErrorCode, findUnknownBsipaPackagePaths, installBsipa, readFileVersion, revertBsipa } from "main/services/mods/bsipa-installer";
+import { backupName, BsipaInstallErrorCode, compareBackupNames, findUnknownBsipaPackagePaths, installBsipa, readFileVersion, revertBsipa } from "main/services/mods/bsipa-installer";
 
 jest.mock("electron-log", () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 
@@ -261,6 +261,33 @@ describe("BSIPA installer", () => {
         }
     });
 
+    it("never deletes the game folder or a folder named in the manifest, as IPA.exe doesn't", async () => {
+        await write("Beat Saber_Data/CustomLevels/Song/info.dat", "map");
+        await write("IPA/Backups/Beat Saber/2026-11-01_9-00-00/$manifest$.txt", ".\r\nBeat Saber_Data\\CustomLevels\r\nBeat Saber_Data\\.\\Managed\r\n");
+        await revertBsipa(game);
+        expect(await read("Beat Saber.exe")).toBe("game");
+        expect(await read("Beat Saber_Data/CustomLevels/Song/info.dat")).toBe("map");
+        expect(await read("Beat Saber_Data/Managed/Assembly-CSharp.dll")).toBe("game code");
+    });
+
+    it("copies winhttp.dll, which makes the game load BSIPA, after every other file", async () => {
+        await extractPackage();
+        await write("IPA/Other.dll", "other");
+        await installBsipa(game, { now: T0 });
+        const lines = (await manifest()).split("\r\n").filter(Boolean);
+        expect(lines.at(-1)).toBe("winhttp.dll");
+        expect(lines).toContain("Other.dll");
+    });
+
+    it("restores the backup IPA.exe would take as the newest", async () => {
+        await write("winhttp.dll", "doorstop");
+        await write("IPA/Backups/Beat Saber/2026-11-30_10-00-00/$manifest$.txt", "winhttp.dll\r\n");
+        await write("IPA/Backups/Beat Saber/2026-11-30_1-05-00/winhttp.dll", "from 1-05-00");
+        await write("IPA/Backups/Beat Saber/2026-11-30_1-05-00/$manifest$.txt", "winhttp.dll\r\n");
+        await revertBsipa(game);
+        expect(await read("winhttp.dll")).toBe("from 1-05-00");
+    });
+
     it("refuses a folder that isn't a Unity game, and a missing package", async () => {
         await extractPackage();
         await fs.remove(file("Beat Saber_Data/Managed/UnityEngine.CoreModule.dll"));
@@ -281,6 +308,15 @@ describe("readFileVersion", () => {
     it("skips matches that aren't DWORD-aligned, and finds nothing without a block", () => {
         expect(readFileVersion(binaryWithVersion([1, 2, 3, 4], 66))).toBeUndefined();
         expect(readFileVersion(Buffer.from("no version here"))).toBeUndefined();
+    });
+});
+
+describe("compareBackupNames", () => {
+    it("orders like .NET's culture-aware comparison, which ignores hyphens first", () => {
+        expect(["2026-11-30_1-05-00", "2026-11-30_10-00-00", "2026-11-29_9-00-00"].sort(compareBackupNames))
+            .toEqual(["2026-11-29_9-00-00", "2026-11-30_10-00-00", "2026-11-30_1-05-00"]);
+        expect(["2026-12-01_1-00-00", "2026-11-30_12-59-59"].sort(compareBackupNames)).toEqual(["2026-11-30_12-59-59", "2026-12-01_1-00-00"]);
+        expect(compareBackupNames("2026-11-30_1-05-00", "2026-11-30_1-05-00")).toBe(0);
     });
 });
 

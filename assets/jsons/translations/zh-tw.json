@@ -629,7 +629,10 @@
                     "warning": "一個或多個 Mod 無法安裝。",
                     "errors": {
                         "no-mods": "沒有 Mod 可安裝。",
-                        "cannot-install-bsipa": "BSIPA安裝失敗 😨"
+                        "cannot-install-bsipa": "BSIPA安裝失敗 😨",
+                        "bsipa-not-a-unity-game": "This version's game files are incomplete, so BSIPA can't be installed. Try reinstalling the version.",
+                        "bsipa-missing-package": "The BSIPA download is incomplete. Please try again.",
+                        "bsipa-unknown-package-layout": "This BSIPA version is laid out differently from the ones BSManager knows how to install. Please update BSManager."
                     }
                 }
             },
@@ -639,7 +642,8 @@
                 },
                 "msg": {
                     "errors": {
-                        "no-mods": "該 Mod 未安裝 😑"
+                        "no-mods": "該 Mod 未安裝 😑",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },
@@ -651,7 +655,8 @@
                     "success": "所有 Mod 已被移除。",
                     "errors": {
                         "no-mods": "該版本中沒有安裝 Mod 😑",
-                        "no-wineprefix": "找不到 BSManager WINEPREFIX 路徑。請先在 BSManager 中啟動 Beat Saber。"
+                        "no-wineprefix": "找不到 BSManager WINEPREFIX 路徑。請先在 BSManager 中啟動 Beat Saber。",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },

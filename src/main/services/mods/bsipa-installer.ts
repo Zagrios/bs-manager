@@ -17,12 +17,16 @@ import { CustomError } from "shared/models/exceptions/custom-error.class";
 
 export enum BsipaInstallErrorCode {
     // No Beat Saber_Data/Managed/UnityEngine.CoreModule.dll (IPA.exe: "Game does not seem to be a Unity project")
-    NOT_A_UNITY_GAME = "BSIPA_NOT_A_UNITY_GAME",
+    NOT_A_UNITY_GAME = "bsipa-not-a-unity-game",
     // IPA/Data or IPA/Libs is missing: the BSIPA package wasn't extracted
-    MISSING_PACKAGE = "BSIPA_MISSING_PACKAGE",
+    MISSING_PACKAGE = "bsipa-missing-package",
     // The package has files in places this installer doesn't handle (findUnknownBsipaPackagePaths)
-    UNKNOWN_PACKAGE_LAYOUT = "BSIPA_UNKNOWN_PACKAGE_LAYOUT",
+    UNKNOWN_PACKAGE_LAYOUT = "bsipa-unknown-package-layout",
 }
+
+// The file that makes the game load BSIPA (Doorstop). Copied last, so a failed install never
+// leaves it in place: BSManager takes BSIPA as installed once it's there, and wouldn't retry.
+export const BSIPA_ACTIVATION_FILE = "winhttp.dll";
 
 /**
  * Paths in a BSIPA package (as BeatMods lists them, e.g. "IPA/Data/Managed/IPA.Injector.dll") that
@@ -123,10 +127,13 @@ export function backupName(now: Date): string {
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${hour12}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
 }
 
-/** A manifest line ("Beat Saber_Data\\Managed\\IPA.Injector.dll") as a path in the game folder; undefined if it leaves it. */
+/**
+ * A manifest line ("Beat Saber_Data\\Managed\\IPA.Injector.dll") as a path in the game folder;
+ * undefined if it leaves it or names the folder itself.
+ */
 function resolveInRoot(root: string, relative: string): string | undefined {
     const parts = relative.split(/[\\/]/).filter(Boolean);
-    if (!parts.length || parts.includes("..") || path.isAbsolute(relative) || /^[a-zA-Z]:/.test(relative)) {
+    if (!parts.length || parts.includes("..") || parts.includes(".") || path.isAbsolute(relative) || /^[a-zA-Z]:/.test(relative)) {
         return undefined;
     }
     return path.join(root, ...parts);
@@ -207,7 +214,16 @@ class BackupUnit {
             if (saved?.isFile() && saved.size > 0) {
                 await copyFile(backup, target);
             } else {
-                await fs.remove(target);
+                // Added by the install: delete it, if it's a file. Like IPA.exe, never a folder,
+                // whatever the manifest says
+                const current = await fs.lstat(target).catch((): undefined => undefined);
+                if (current?.isDirectory()) {
+                    log.warn("Not deleting a folder named in a BSIPA backup", entry);
+                    return;
+                }
+                if (current) {
+                    await fs.unlink(target);
+                }
             }
             touched.push(target);
         }));
@@ -285,10 +301,26 @@ async function removeEmptyLevels([deepest, ...rest]: string[][]): Promise<void> 
     await removeEmptyLevels(rest);
 }
 
+/**
+ * Orders backup names as IPA.exe does (`OrderByDescending(Name)`, .NET's culture-aware comparison,
+ * which gives hyphens almost no weight): hyphens are ignored first and only break ties. With its
+ * unpadded 12-hour names
+ * ("2026-11-30_9-48-27") this differs from plain character order: "..._1-05-00" sorts after
+ * "..._10-00-00" here, as in IPA.exe.
+ */
+export function compareBackupNames(a: string, b: string): number {
+    const withoutHyphens = (name: string) => name.replaceAll("-", "");
+    const byText = (x: string, y: string) => {
+        if (x === y) { return 0; }
+        return x < y ? -1 : 1;
+    };
+    return byText(withoutHyphens(a), withoutHyphens(b)) || byText(a, b);
+}
+
 /** The newest backup (IPA.exe: the one whose name sorts last), if there is one. */
 async function latestBackup(backups: string): Promise<BackupUnit | undefined> {
     const entries = await fs.readdir(backups, { withFileTypes: true }).catch((): fs.Dirent[] => []);
-    const names = entries.filter(e => e.isDirectory()).map(e => e.name).sort();
+    const names = entries.filter(e => e.isDirectory()).map(e => e.name).sort(compareBackupNames);
     const latest = names.at(-1);
     return latest ? BackupUnit.read(path.join(backups, latest)) : undefined;
 }
@@ -299,25 +331,32 @@ async function latestBackup(backups: string): Promise<BackupUnit | undefined> {
  */
 async function copyAll(source: string, target: string, aggressive: boolean, backup: BackupUnit, root: string, recurse = true): Promise<void> {
     const entries = await fs.readdir(source, { withFileTypes: true });
-    await settleAll(entries.map(async entry => {
+    const isActivation = (entry: fs.Dirent) => !recurse && entry.isFile() && entry.name.toLowerCase() === BSIPA_ACTIVATION_FILE;
+    await settleAll(entries.filter(entry => !isActivation(entry)).map(async entry => {
         const from = path.join(source, entry.name);
         const to = path.join(target, entry.name);
         if (entry.isDirectory()) {
             return recurse ? copyAll(from, to, aggressive, backup, root) : undefined;
         }
-        if (!entry.isFile()) {
-            return undefined;
-        }
-        if (!aggressive) {
-            const [src, dst] = await Promise.all([fs.stat(from), fs.stat(to).catch((): undefined => undefined)]);
-            if (dst && dst.mtimeMs >= src.mtimeMs) {
-                return undefined;
-            }
-        }
-        // The backup has the file's current content before it's overwritten
-        await backup.add(root, to);
-        return copyFile(from, to);
+        return entry.isFile() ? copyOne(from, to, aggressive, backup, root) : undefined;
     }));
+    // Only once everything else is in place
+    const activation = entries.find(isActivation);
+    if (activation) {
+        await copyOne(path.join(source, activation.name), path.join(target, activation.name), aggressive, backup, root);
+    }
+}
+
+async function copyOne(from: string, to: string, aggressive: boolean, backup: BackupUnit, root: string): Promise<void> {
+    if (!aggressive) {
+        const [src, dst] = await Promise.all([fs.stat(from), fs.stat(to).catch((): undefined => undefined)]);
+        if (dst && dst.mtimeMs >= src.mtimeMs) {
+            return;
+        }
+    }
+    // The backup has the file's current content before it's overwritten
+    await backup.add(root, to);
+    await copyFile(from, to);
 }
 
 export type BsipaInstallOptions = {
@@ -343,7 +382,7 @@ export async function installBsipa(gameFolder: string, { executable = "Beat Sabe
     }
 
     // IPA.exe compares the installed injector with its own version; the package's injector has the same one
-    const installed = (await fs.pathExists(path.join(p.root, "winhttp.dll"))) ? await fileVersion(path.join(p.managed, "IPA.Injector.dll")) : undefined;
+    const installed = (await fs.pathExists(path.join(p.root, BSIPA_ACTIVATION_FILE))) ? await fileVersion(path.join(p.managed, "IPA.Injector.dll")) : undefined;
     const packaged = await fileVersion(path.join(p.dataSrc, "Managed", "IPA.Injector.dll"));
     if (installed && packaged && compareVersions(installed, packaged) > 0) {
         log.info(`BSIPA ${installed.join(".")} is newer than the package's ${packaged.join(".")}, not copying files`);
@@ -360,6 +399,7 @@ export async function installBsipa(gameFolder: string, { executable = "Beat Sabe
         log.info("Installing BSIPA files");
         await copyAll(p.dataSrc, p.dataDst, aggressive, backup, p.root);
         await copyAll(p.libsSrc, p.libsDst, aggressive, backup, p.root);
+        // The IPA/ root last: it has the activation file (copied last of all)
         await copyAll(p.ipaRoot, p.root, aggressive, backup, p.root, false);
     }
 

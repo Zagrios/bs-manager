@@ -15,7 +15,7 @@ import { tryit } from "shared/helpers/error.helpers";
 import crypto from "crypto";
 import { BsmZipExtractor } from "main/models/bsm-zip-extractor.class";
 import { BbmFullMod, BbmModVersion, ExternalMod } from "../../../shared/models/mods/mod.interface";
-import { findUnknownBsipaPackagePaths, installBsipa, revertBsipa } from "./bsipa-installer";
+import { BSIPA_ACTIVATION_FILE, BsipaInstallErrorCode, findUnknownBsipaPackagePaths, installBsipa, revertBsipa } from "./bsipa-installer";
 import { getModsState } from "shared/helpers/mods-plan.helpers";
 
 export class BsModsManagerService {
@@ -148,6 +148,12 @@ export class BsModsManagerService {
         const isBSIPA = mod.mod.name.toLowerCase() === "bsipa";
 
         if (isBSIPA) {
+            // A BSIPA package laid out differently from all known ones may need what IPA.exe does differently
+            const unknownPaths = findUnknownBsipaPackagePaths(mod.version.contentHashes.map(content => content.path));
+            if (unknownPaths.length) {
+                log.error(`BSIPA ${mod.version.modVersion} has files the installer doesn't know how to install`, unknownPaths);
+                throw new CustomError(`BSIPA ${mod.version.modVersion} has an unknown package layout`, BsipaInstallErrorCode.UNKNOWN_PACKAGE_LAYOUT, unknownPaths);
+            }
             await this.clearIpaFolder(version).catch(e => log.error("Error while clearing IPA folder", e));
         }
 
@@ -174,14 +180,6 @@ export class BsModsManagerService {
             return false;
         }
 
-        // A BSIPA package laid out differently from all known ones may need what IPA.exe does differently
-        const unknownPaths = isBSIPA ? findUnknownBsipaPackagePaths(mod.version.contentHashes.map(content => content.path)) : [];
-        if (unknownPaths.length) {
-            log.error(`BSIPA ${mod.version.modVersion} has files the installer doesn't know how to install`, unknownPaths);
-            zip.close();
-            return false;
-        }
-
         const versionPath = await this.bsLocalService.getVersionPath(version);
         const destDir = isBSIPA ? versionPath : path.join(versionPath, ModsInstallFolder.PENDING);
 
@@ -199,18 +197,15 @@ export class BsModsManagerService {
         log.info("Mod zip extraction end", mod.mod.name, "to", destDir, "success:", extracted);
 
         // Installing over an installed BSIPA could potentially corrupt the game (as with IPA.exe).
-        const shouldInstallBsipa = isBSIPA && !pathExistsSync(path.join(versionPath, "winhttp.dll"));
+        const shouldInstallBsipa = isBSIPA && !pathExistsSync(path.join(versionPath, BSIPA_ACTIVATION_FILE));
         if (!extracted || !shouldInstallBsipa) {
             return extracted;
         }
 
-        // What IPA.exe does, without running it (no Wine prefix needed on Linux)
-        return installBsipa(versionPath)
-            .then(() => true)
-            .catch(e => {
-                log.error("Could not install BSIPA", e);
-                return false;
-            });
+        // What IPA.exe does, without running it (no Wine prefix needed on Linux). Its errors (with
+        // a BsipaInstallErrorCode) reach the user.
+        await installBsipa(versionPath);
+        return true;
     }
 
     private async clearIpaFolder(version: BSVersion): Promise<void> {
@@ -254,7 +249,12 @@ export class BsModsManagerService {
             return;
         }
 
-        await revertBsipa(verionPath).catch(e => log.error("Could not revert BSIPA", e));
+        // If the revert fails part-way (e.g. a file locked by the running game), stop: the backup is
+        // still needed to finish it, and uninstalling all mods would delete it
+        await revertBsipa(verionPath).catch((e: Error) => {
+            log.error("Could not revert BSIPA", e);
+            throw CustomError.fromError(e, "cannot-revert-bsipa");
+        });
 
         const promises = mod.version.contentHashes.map(content => {
             const file = content.path.replaceAll("IPA/", "").replaceAll("Data", "Beat Saber_Data");
@@ -458,6 +458,11 @@ export class BsModsManagerService {
                 if (bsipa) {
                     const bsipaInstalled = await this.installMod(bsipa, version).catch(err => {
                         log.error("Error while installing BSIPA", err);
+                        // The installer's own errors say what went wrong
+                        if (err instanceof CustomError && Object.values<string>(BsipaInstallErrorCode).includes(err.code)) {
+                            throw err;
+                        }
+                        return false;
                     });
 
                     if (!bsipaInstalled) {
