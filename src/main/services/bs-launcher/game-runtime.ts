@@ -8,8 +8,6 @@ export type ProtonConfig = {
     compatDataPath: string;
     steamPath: string;
     nixOS: boolean;
-    // ARM64 Proton (Steam Frame)
-    arm64?: boolean;
 };
 
 export interface GameRuntime {
@@ -87,7 +85,8 @@ export function shellQuote(arg: string): string {
 export function bsArm64Runtime(config: ProtonConfig, plan: NativeLaunchPlan): GameRuntime {
     return {
         ...protonRuntime(config),
-        runCommand: () => [...plan.wrapper, ...plan.command].map(shellQuote).join(" "),
+        // NixOS runs Proton through steam-run, as for the x64 build
+        runCommand: () => [...(config.nixOS ? ["steam-run"] : []), ...plan.wrapper, ...plan.command].map(shellQuote).join(" "),
         gameEnv: (launchMods, gameFolder) => ({ ...plan.env, ...launchModsEnv(launchMods, gameFolder) }),
     };
 }

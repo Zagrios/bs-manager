@@ -94,7 +94,8 @@ export async function readRuntimeManifest(runtimeDir: string): Promise<RuntimeMa
 
 /** Proton's build "proton-11.0-3-arm64" belongs to the tag "proton-11.0-3". */
 export function isProtonTested(protonBuild: string, protonVersions: readonly string[]): boolean {
-    return protonVersions.some(tag => protonBuild === tag || protonBuild.startsWith(`${tag}-`));
+    // Exactly the tag or its ARM64 build ("proton-11.0-3-arm64"), not e.g. "proton-11.0-3-beta-arm64"
+    return protonVersions.some(tag => protonBuild === tag || protonBuild === `${tag}-arm64`);
 }
 
 function sha256File(file: string): Promise<string> {

@@ -153,7 +153,7 @@ describe("planLaunch", () => {
         },
         {
             name: "Linux, a native ARM64 instance starts as its launch plan says, with the user's launch mods",
-            machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
+            machine: { platform: "linux", proton: PROTON },
             request: { ...request({ launchMods: ["fpfc", "proton_logs"] }), bsArm64Launch: nativePlan() },
             plan: {
                 cmdlet: NATIVE_COMMAND,
@@ -167,7 +167,7 @@ describe("planLaunch", () => {
         },
         {
             name: "Linux, the user's %command% wraps the whole native ARM64 command, reaper included",
-            machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
+            machine: { platform: "linux", proton: PROTON },
             request: { ...request({ command: "DXVK_HUD=1 gamemoderun %command% --extra" }), bsArm64Launch: nativePlan() },
             plan: {
                 cmdlet: "gamemoderun",
@@ -176,8 +176,18 @@ describe("planLaunch", () => {
             },
         },
         {
+            name: "Linux, NixOS runs the native ARM64 command through steam-run",
+            machine: { platform: "linux", proton: { ...PROTON, nixOS: true } },
+            request: { ...request({}), bsArm64Launch: nativePlan() },
+            plan: {
+                cmdlet: `steam-run ${NATIVE_COMMAND}`,
+                args: [],
+                env: { ...BASE_ENV, ...STEAM_IDS, ...NATIVE_ENV },
+            },
+        },
+        {
             name: "Linux, a native ARM64 instance without Steam's reaper runs Proton directly",
-            machine: { platform: "linux", proton: { ...PROTON, arm64: true } },
+            machine: { platform: "linux", proton: PROTON },
             request: { ...request({}), bsArm64Launch: nativePlan({ wrapper: [], foveation: true }) },
             plan: {
                 cmdlet: `/proton/proton run "${EXE}"`,

@@ -147,9 +147,10 @@ export function isBsArm64Catalog(value: unknown): value is BsArm64Release[] {
     return Array.isArray(value) && value.every(isRelease);
 }
 
-// Proton's version file says e.g. "proton-11.0-2c-arm64" for the tag "proton-11.0-2c"
+// Proton's version file says e.g. "proton-11.0-2c-arm64" for the tag "proton-11.0-2c". Exactly
+// that: "proton-11.0-3-beta-arm64" is another build than the tag "proton-11.0-3"
 function isBuildOfProtonTag(protonBuild: string, protonTag: string): boolean {
-    return protonBuild === protonTag || protonBuild.startsWith(`${protonTag}-`);
+    return protonBuild === protonTag || protonBuild === `${protonTag}-arm64`;
 }
 
 /** The newest catalog release that has an asset for the given Proton build. */

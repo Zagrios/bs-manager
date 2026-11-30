@@ -180,6 +180,7 @@ describe("runtime.json", () => {
     it("matches Proton builds to tested tags", () => {
         expect(isProtonTested("proton-11.0-3-arm64", ["proton-11.0-3"])).toBe(true);
         expect(isProtonTested("proton-11.0-3", ["proton-11.0-3"])).toBe(true);
+        expect(isProtonTested("proton-11.0-3-beta-arm64", ["proton-11.0-3"])).toBe(false);
         expect(isProtonTested("proton-11.0-3b-arm64", ["proton-11.0-3"])).toBe(false);
         expect(isProtonTested("GE-Proton11-7", ["proton-11.0-3"])).toBe(false);
     });

@@ -144,6 +144,8 @@ describe("findBsArm64Release", () => {
     it("picks the newest release with an asset for the Proton build", () => {
         expect(findBsArm64Release(catalog, "proton-11.0-3-arm64")).toEqual({ release: v051, asset: v051.protonVersions["proton-11.0-3"] });
         expect(findBsArm64Release(catalog, "proton-11.0-3b-arm64")?.asset.artifact).toBe("bs-arm64-0.5.1-proton-11.0-3.tar.gz");
+        // Another build that only starts like a catalog tag
+        expect(findBsArm64Release(catalog, "proton-11.0-3-beta-arm64")).toBeUndefined();
     });
 
     it("falls back to an older release that still supports the Proton build", () => {
