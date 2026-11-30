@@ -3,14 +3,15 @@ import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
+import { PLAYER_FILES } from "./unity-fetch";
 
 /**
  * runtime.json, written by externals/bs-arm64/build.sh (step_package) next to the DLLs of a
- * runtime release: the pinned versions BSManager needs to install those DLLs. It replaces
- * bs-arm64's versions.env (pins.py).
+ * runtime release: the pinned versions BSManager needs to install those DLLs, and the SHA-256 of
+ * the Unity files it downloads. It replaces bs-arm64's versions.env (pins.py).
  */
 export type RuntimeManifest = {
-    format: 1;
+    format: 2;
     /** Release version, e.g. "0.5.0" */
     version: string;
     /** Proton version the DLLs were built against, e.g. "proton-11.0-3" */
@@ -23,6 +24,10 @@ export type RuntimeManifest = {
         changeset: string;
         /** com.unity.xr.openxr package version, e.g. "1.14.3" */
         openxrVersion: string;
+        /** SHA-256 (hex) of each of the player's PLAYER_FILES, by path in PLAYER_VARIATION */
+        playerSha256: Record<string, string>;
+        /** SHA-256 (hex) of the package's UWP UnityOpenXR.dll (OPENXR_MEMBER), before it is patched */
+        openxrSha256: string;
     };
     monomodCore: {
         version: string;
@@ -35,7 +40,7 @@ export type RuntimeManifest = {
 };
 
 export const RUNTIME_MANIFEST_FILE = "runtime.json";
-export const RUNTIME_MANIFEST_FORMAT = 1;
+export const RUNTIME_MANIFEST_FORMAT = 2;
 
 /** The DLLs install puts in every instance or prefix; every release has them. */
 export const REQUIRED_DLLS = [
@@ -56,6 +61,17 @@ function isRegExp(source: string): boolean {
     }
 }
 
+function isSha256(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+/** A SHA-256 for every player file BSManager uses; more are allowed (a newer release may pin more). */
+function isPlayerSha256(value: unknown): value is Record<string, string> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) { return false; }
+    const pins = value as Record<string, unknown>;
+    return Object.values(pins).every(isSha256) && PLAYER_FILES.every(file => Object.hasOwn(pins, file));
+}
+
 function isStringArray(value: unknown): value is string[] {
     return Array.isArray(value) && value.every(isString);
 }
@@ -74,6 +90,8 @@ export function parseRuntimeManifest(json: unknown): RuntimeManifest {
     if (!m.unity || !isString(m.unity.version)) { throw bad("unity.version"); }
     if (!isString(m.unity.changeset)) { throw bad("unity.changeset"); }
     if (!isString(m.unity.openxrVersion)) { throw bad("unity.openxrVersion"); }
+    if (!isPlayerSha256(m.unity.playerSha256)) { throw bad("unity.playerSha256"); }
+    if (!isSha256(m.unity.openxrSha256)) { throw bad("unity.openxrSha256"); }
     if (!m.monomodCore || !isString(m.monomodCore.version)) { throw bad("monomodCore.version"); }
     if (!isString(m.monomodCore.replaces) || !isRegExp(m.monomodCore.replaces)) { throw bad("monomodCore.replaces"); }
     if (!isStringArray(m.bsVersions)) { throw bad("bsVersions"); }
@@ -98,7 +116,8 @@ export function isProtonTested(protonBuild: string, protonVersions: readonly str
     return protonVersions.some(tag => protonBuild === tag || protonBuild === `${tag}-arm64`);
 }
 
-function sha256File(file: string): Promise<string> {
+/** SHA-256 (hex) of the file, read as a stream */
+export function sha256File(file: string): Promise<string> {
     return new Promise((resolve, reject) => {
         const hash = createHash("sha256");
         createReadStream(file)

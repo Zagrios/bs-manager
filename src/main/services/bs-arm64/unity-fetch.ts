@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
-import { copyFile, FileHandle, mkdir, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, FileHandle, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { errorMessage } from "shared/helpers/error.helpers";
 import { forEachSequential, someSequential } from "shared/helpers/promise.helpers";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { patchUnityOpenXr } from "./openxr-patch";
-import { RuntimeManifest } from "./runtime-manifest";
+import { type RuntimeManifest, sha256File } from "./runtime-manifest";
 import { readTgzMember } from "./tgz";
 import { extractUnityPkg } from "./unity-pkg";
 
@@ -14,6 +14,8 @@ import { extractUnityPkg } from "./unity-pkg";
  * The parts we may not redistribute, downloaded from Unity's servers into BSManager's cache:
  * the Windows ARM64 player of the game's Unity version, and Unity's OpenXR plugin (ARM64).
  * Port of bs-arm64's fetch.py; the cache layout is the same as bs-arm64's (~/.cache/bs-arm64).
+ * Every file is checked against the SHA-256 pinned in runtime.json before it is used, also when it
+ * comes from the cache.
  */
 
 export const PLAYER_VARIATION = "Variations/win_arm64_player_nondevelopment_mono";
@@ -37,7 +39,7 @@ export type FetchUnityOptions = {
     unitySource?: string;
     /** Local .tgz path or HTTP(S) URL instead of Unity's (bs-arm64's --openxr-src) */
     openxrSource?: string;
-    /** Other caches with the same layout to copy already extracted files from (e.g. bs-arm64's ~/.cache/bs-arm64) */
+    /** Other caches with the same layout to copy an already extracted player from (e.g. bs-arm64's ~/.cache/bs-arm64) */
     reuseCacheDirs?: string[];
     log?: (message: string) => void;
     onProgress?: (step: FetchStep, done: number, total: number) => void;
@@ -46,7 +48,7 @@ export type FetchUnityOptions = {
 export type FetchedUnityParts = {
     /** Dir with PLAYER_FILES */
     playerDir: string;
-    /** Patched UnityOpenXR.dll */
+    /** Patched UnityOpenXR.dll, written again on every fetch */
     openxrDll: string;
 };
 
@@ -68,8 +70,8 @@ function playerCacheDir(cacheDir: string, unityVersion: string): string {
     return path.join(cacheDir, `unity-${unityVersion}`);
 }
 
-function openxrCacheFile(cacheDir: string, openxrVersion: string): string {
-    return path.join(cacheDir, `unity-openxr-${openxrVersion}`, "UnityOpenXR.dll");
+function openxrCacheDir(cacheDir: string, openxrVersion: string): string {
+    return path.join(cacheDir, `unity-openxr-${openxrVersion}`);
 }
 
 function isFile(file: string): Promise<boolean> {
@@ -85,6 +87,26 @@ function expandHome(source: string): string {
 }
 
 const downloadFailed = (message: string, cause?: unknown) => new BsArm64Error(BsArm64ErrorCode.DOWNLOAD_FAILED, message, { cause });
+
+/** The PLAYER_FILES under the player dir root that are missing or don't match their pinned SHA-256. */
+async function unverifiedPlayerFiles(root: string, pins: Record<string, string>): Promise<string[]> {
+    const ok = await Promise.all(PLAYER_FILES.map(async name => {
+        const hash = await sha256File(path.join(root, PLAYER_VARIATION, name)).catch((): string => null);
+        return hash !== null && hash === pins[name];
+    }));
+    return PLAYER_FILES.filter((_, i) => !ok[i]);
+}
+
+/** Writes data to file through a temporary file, so file is either complete or unchanged. */
+async function writeFileAtomic(file: string, data: Buffer): Promise<void> {
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    try {
+        await writeFile(tmp, data);
+        await rename(tmp, file);
+    } finally {
+        await rm(tmp, { force: true });
+    }
+}
 
 /**
  * Calls read with the opened package: a local file, or a URL downloaded into a temporary file in
@@ -130,67 +152,76 @@ async function withSource<T>(
 }
 
 /**
- * Copies the files rel from the cache other into cacheDir, in order (the last one marks them
- * complete); false if other doesn't have all of them or copying fails.
+ * Copies the player from the cache other into tmp and checks it; false (and nothing in tmp) if
+ * other doesn't have all of its files, they don't match their pins, or copying fails.
  */
-async function copyFromCache(rel: string[], cacheDir: string, other: string): Promise<boolean> {
-    const present = await Promise.all(rel.map(file => isFile(path.join(other, file))));
+async function copyPlayerFromCache(options: FetchUnityOptions, other: string, tmp: string): Promise<boolean> {
+    const { unity, log } = options;
+    const source = playerCacheDir(other, unity.version);
+    const present = await Promise.all(PLAYER_FILES.map(name => isFile(path.join(source, PLAYER_VARIATION, name))));
     if (!present.every(Boolean)) { return false; }
-    const tmp = path.join(cacheDir, `copy-${randomUUID()}.tmp`);
     try {
-        await forEachSequential(rel, async file => {
-            await mkdir(path.dirname(path.join(tmp, file)), { recursive: true });
-            await copyFile(path.join(other, file), path.join(tmp, file));
+        await forEachSequential(PLAYER_FILES, async name => {
+            const dest = path.join(tmp, PLAYER_VARIATION, name);
+            await mkdir(path.dirname(dest), { recursive: true });
+            await copyFile(path.join(source, PLAYER_VARIATION, name), dest);
         });
-        await forEachSequential(rel, async file => {
-            await mkdir(path.dirname(path.join(cacheDir, file)), { recursive: true });
-            await rename(path.join(tmp, file), path.join(cacheDir, file));
-        });
-        return true;
+        const bad = await unverifiedPlayerFiles(tmp, unity.playerSha256);
+        if (!bad.length) { return true; }
+        log?.(`Unity ${unity.version} player in ${other} not reused: checksum mismatch for ${bad.join(", ")}`);
     } catch {
-        return false; // fall back to downloading
-    } finally {
-        await rm(tmp, { recursive: true, force: true });
+        // fall back to extracting
+    }
+    await rm(tmp, { recursive: true, force: true });
+    return false;
+}
+
+async function extractPlayer(options: FetchUnityOptions, tmp: string): Promise<void> {
+    const { unity, log } = options;
+    log?.(`Unity ${unity.version} Windows ARM64 player (reads the ~500 MB package, keeps ~40 MB)`);
+    const source = options.unitySource || unityPlayerPackageUrl(unity);
+    await withSource(source, options, "unity-download", async file => {
+        try {
+            await extractUnityPkg(file.createReadStream({ autoClose: false }), tmp,
+                PLAYER_FILES.map(name => `${PLAYER_VARIATION}/${name}`),
+                (done, total) => options.onProgress?.("unity-extract", done, total));
+        } catch (error) {
+            throw downloadFailed(`reading ${source} failed: ${(error as Error).message}`, error);
+        }
+    });
+    const present = await Promise.all(PLAYER_FILES.map(name => isFile(path.join(tmp, PLAYER_VARIATION, name))));
+    const missing = PLAYER_FILES.filter((_, i) => !present[i]);
+    if (missing.length) { throw downloadFailed(`${source} has no ${missing.join(", ")}`); }
+    const bad = await unverifiedPlayerFiles(tmp, unity.playerSha256);
+    if (bad.length) {
+        throw downloadFailed(`checksum mismatch: ${bad.join(", ")} from ${source} doesn't match the SHA-256 pinned in runtime.json`);
     }
 }
 
-/** Copies rel from the first of the other caches that has it; false if none does. */
-function copyFromOtherCache(rel: string[], cacheDir: string, others: readonly string[]): Promise<boolean> {
-    const candidates = others.filter(other => path.resolve(other) !== path.resolve(cacheDir));
-    return someSequential(candidates, other => copyFromCache(rel, cacheDir, other));
-}
-
+/**
+ * The cached player if every file matches its pin; else copied from another cache or extracted
+ * from the source into a temporary dir, checked there, and only then moved into the cache.
+ */
 async function fetchPlayer(options: FetchUnityOptions): Promise<string> {
     const { cacheDir, unity, log } = options;
     const player = playerCacheDir(cacheDir, unity.version);
     const playerDir = path.join(player, PLAYER_VARIATION);
-    if (await isFile(path.join(playerDir, "UnityPlayer.dll"))) { return playerDir; }
-
-    // UnityPlayer.dll last: it marks the cached player as complete
-    const relFiles = [...PLAYER_FILES.filter(file => file !== "UnityPlayer.dll"), "UnityPlayer.dll"]
-        .map(file => path.join(path.basename(player), PLAYER_VARIATION, file));
-    if (await copyFromOtherCache(relFiles, cacheDir, options.reuseCacheDirs ?? [])) {
-        log?.(`Unity ${unity.version} Windows ARM64 player reused from bs-arm64's cache`);
-        return playerDir;
+    const bad = await unverifiedPlayerFiles(player, unity.playerSha256);
+    if (!bad.length) { return playerDir; }
+    if (await stat(player).then(() => true, () => false)) {
+        log?.(`cached Unity ${unity.version} player discarded: ${bad.join(", ")} missing or checksum mismatch`);
+        await rm(player, { recursive: true, force: true });
     }
 
-    log?.(`Unity ${unity.version} Windows ARM64 player (reads the ~500 MB package, keeps ~40 MB)`);
-    const source = options.unitySource || unityPlayerPackageUrl(unity);
     const tmp = `${player}.tmp`;
     await rm(tmp, { recursive: true, force: true });
     try {
-        await withSource(source, options, "unity-download", async file => {
-            try {
-                await extractUnityPkg(file.createReadStream({ autoClose: false }), tmp,
-                    PLAYER_FILES.map(name => `${PLAYER_VARIATION}/${name}`),
-                    (done, total) => options.onProgress?.("unity-extract", done, total));
-            } catch (error) {
-                throw downloadFailed(`reading ${source} failed: ${(error as Error).message}`, error);
-            }
-        });
-        const present = await Promise.all(PLAYER_FILES.map(name => isFile(path.join(tmp, PLAYER_VARIATION, name))));
-        const missing = PLAYER_FILES.filter((_, i) => !present[i]);
-        if (missing.length) { throw downloadFailed(`${source} has no ${missing.join(", ")}`); }
+        const others = (options.reuseCacheDirs ?? []).filter(other => path.resolve(other) !== path.resolve(cacheDir));
+        if (await someSequential(others, other => copyPlayerFromCache(options, other, tmp))) {
+            log?.(`Unity ${unity.version} Windows ARM64 player reused from bs-arm64's cache`);
+        } else {
+            await extractPlayer(options, tmp);
+        }
         await rm(player, { recursive: true, force: true });
         await rename(tmp, player);
     } catch (error) {
@@ -200,16 +231,14 @@ async function fetchPlayer(options: FetchUnityOptions): Promise<string> {
     return playerDir;
 }
 
-async function fetchOpenXr(options: FetchUnityOptions): Promise<string> {
-    const { cacheDir, unity, log } = options;
-    const openxr = openxrCacheFile(cacheDir, unity.openxrVersion);
-    if (await isFile(openxr)) { return openxr; }
-
-    const rel = path.relative(cacheDir, openxr);
-    if (await copyFromOtherCache([rel], cacheDir, options.reuseCacheDirs ?? [])) {
-        log?.(`Unity OpenXR ${unity.openxrVersion} ARM64 plugin reused from bs-arm64's cache`);
-        return openxr;
-    }
+/** The package's UWP UnityOpenXR.dll if it matches its pin; reads the source otherwise. */
+async function readOpenXrUwpDll(options: FetchUnityOptions, cached: string): Promise<Buffer> {
+    const { unity, log } = options;
+    const pin = unity.openxrSha256;
+    const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const cachedDll = await readFile(cached).catch((): Buffer => null);
+    if (cachedDll && sha256(cachedDll) === pin) { return cachedDll; }
+    if (cachedDll) { log?.(`cached Unity OpenXR ${unity.openxrVersion} plugin discarded: checksum mismatch`); }
 
     log?.(`Unity OpenXR ${unity.openxrVersion} ARM64 plugin`);
     const source = options.openxrSource || unityOpenXrPackageUrl(unity.openxrVersion);
@@ -221,20 +250,34 @@ async function fetchOpenXr(options: FetchUnityOptions): Promise<string> {
         }
     });
     if (!uwpDll) { throw downloadFailed(`${source} has no ${OPENXR_MEMBER}`); }
+    if (sha256(uwpDll) !== pin) {
+        throw downloadFailed(`checksum mismatch: ${OPENXR_MEMBER} from ${source} doesn't match the SHA-256 pinned in runtime.json`);
+    }
+    await mkdir(path.dirname(cached), { recursive: true });
+    await writeFileAtomic(cached, uwpDll);
+    return uwpDll;
+}
+
+/**
+ * Caches the unpatched UWP DLL, which can be checked against its pin, and patches it on every
+ * fetch. bs-arm64's cache has only the patched DLL, so it isn't reused.
+ */
+async function fetchOpenXr(options: FetchUnityOptions): Promise<string> {
+    const { cacheDir, unity } = options;
+    const dir = openxrCacheDir(cacheDir, unity.openxrVersion);
+    const uwpDll = await readOpenXrUwpDll(options, path.join(dir, "UnityOpenXR.uwp.dll"));
     let patched: Buffer;
     try {
         patched = patchUnityOpenXr(uwpDll);
     } catch (error) {
-        throw downloadFailed(`patching UnityOpenXR.dll from ${source} failed: ${(error as Error).message}`, error);
+        throw downloadFailed(`patching UnityOpenXR.dll failed: ${(error as Error).message}`, error);
     }
-    await mkdir(path.dirname(openxr), { recursive: true });
-    const tmp = openxr.replace(/\.dll$/, ".tmp");
-    await writeFile(tmp, patched);
-    await rename(tmp, openxr);
+    const openxr = path.join(dir, "UnityOpenXR.dll");
+    await writeFileAtomic(openxr, patched);
     return openxr;
 }
 
-/** Fetch the missing files into the cache; files already there are reused without reading the sources. */
+/** Fetch the missing files into the cache; files already there and matching their pins are reused without reading the sources. */
 export async function fetchUnityParts(options: FetchUnityOptions): Promise<FetchedUnityParts> {
     await mkdir(options.cacheDir, { recursive: true });
     const playerDir = await fetchPlayer(options);

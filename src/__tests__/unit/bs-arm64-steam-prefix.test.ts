@@ -169,12 +169,22 @@ describe("runtime.json", () => {
     });
 
     it.each([
-        [{ format: 2 }, "format 2 is not supported"],
+        [{ format: 1 }, "format 1 is not supported"],
         [{ protonVersions: [] }, "protonVersions"],
         [{ unity: { version: "x" } }, "unity.changeset"],
+        [{ unity: { ...testManifest().unity, playerSha256: undefined } }, "unity.playerSha256"],
+        [{ unity: { ...testManifest().unity, playerSha256: { "UnityPlayer.dll": "0".repeat(64) } } }, "unity.playerSha256"],
+        [{ unity: { ...testManifest().unity, playerSha256: { ...testManifest().unity.playerSha256, "UnityPlayer.dll": "A".repeat(64) } } }, "unity.playerSha256"],
+        [{ unity: { ...testManifest().unity, openxrSha256: undefined } }, "unity.openxrSha256"],
+        [{ unity: { ...testManifest().unity, openxrSha256: "0".repeat(63) } }, "unity.openxrSha256"],
         [{ monomodCore: { version: "1", replaces: "(" } }, "monomodCore.replaces"],
     ])("rejects %j", (change, message) => {
         expect(() => parseRuntimeManifest({ ...testManifest(), ...change })).toThrow(message);
+    });
+
+    it("accepts pins for more player files than BSManager uses", () => {
+        const unity = { ...testManifest().unity, playerSha256: { ...testManifest().unity.playerSha256, "Extra.dll": "0".repeat(64) } };
+        expect(parseRuntimeManifest({ ...testManifest(), unity }).unity).toEqual(unity);
     });
 
     it("matches Proton builds to tested tags", () => {

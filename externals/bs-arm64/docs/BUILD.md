@@ -72,15 +72,23 @@ writes into `dist/`:
 
 The version is `$BS_ARM64_VERSION`, or else `dev`.
 
-`runtime.json` tells BSManager what it needs to install the DLLs, from `versions.env`:
+`runtime.json` tells BSManager what it needs to install the DLLs, from `versions.env`. It also pins
+the SHA-256 of the Unity files BSManager downloads: the four player files (by path in
+`Variations/win_arm64_player_nondevelopment_mono/`) and the OpenXR package's ARM64 `UnityOpenXR.dll`,
+before it is patched. BSManager checks them before it uses them, also from its cache. A new
+`UNITY_VERSION` or `UNITY_OPENXR_VERSION` needs new `UNITY_PLAYER_SHA256` and `UNITY_OPENXR_SHA256`.
 
 ```json
 {
-  "format": 1,
+  "format": 2,
   "version": "0.5.0",
   "protonTag": "proton-11.0-3",
   "protonVersions": ["proton-11.0-3"],
-  "unity": {"version": "6000.0.40f1", "changeset": "157d81624ddf", "openxrVersion": "1.14.3"},
+  "unity": {
+    "version": "6000.0.40f1", "changeset": "157d81624ddf", "openxrVersion": "1.14.3",
+    "playerSha256": {"WindowsPlayer.exe": "87d6cb42…", "UnityPlayer.dll": "b9b68aea…", "…": "…"},
+    "openxrSha256": "30c29d0f…"
+  },
   "monomodCore": {"version": "1.3.4", "replaces": "1\\.3\\.3(-alpha\\.dev)?\\+aa4a84749"},
   "bsVersions": ["1.40.9", "…", "1.44.1"],
   "bsipaVersions": ["4.3.7"],

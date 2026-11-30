@@ -10,7 +10,7 @@ on the host.
 | Module | Does |
 |---|---|
 | [`runtime-manifest.ts`](../../../src/main/services/bs-arm64/runtime-manifest.ts) | reads `runtime.json`, checks `SHA256SUMS` |
-| [`unity-fetch.ts`](../../../src/main/services/bs-arm64/unity-fetch.ts) | downloads Unity's ARM64 player and OpenXR plugin into the cache |
+| [`unity-fetch.ts`](../../../src/main/services/bs-arm64/unity-fetch.ts) | downloads Unity's ARM64 player and OpenXR plugin into the cache, checked against `runtime.json` |
 | [`unity-pkg.ts`](../../../src/main/services/bs-arm64/unity-pkg.ts), [`tgz.ts`](../../../src/main/services/bs-arm64/tgz.ts) | read the files we need out of Unity's `.pkg` (xar + gzip + cpio) and `.tgz`; unpack a runtime release |
 | [`openxr-patch.ts`](../../../src/main/services/bs-arm64/openxr-patch.ts) | makes the UWP `UnityOpenXR.dll` load in a desktop process |
 | [`bs-arm64-install.ts`](../../../src/main/services/bs-arm64/bs-arm64-install.ts) | install, uninstall, status |
@@ -115,10 +115,22 @@ so uninstall still removes them.
 
 The Unity player and OpenXR plugin are downloaded on the user's machine (see [LEGAL](LEGAL.md)) into
 BSManager's cache, with bs-arm64's layout: `unity-<version>/Variations/win_arm64_player_nondevelopment_mono/`
-and `unity-openxr-<version>/UnityOpenXR.dll`. Files that bs-arm64 already extracted into
-`~/.cache/bs-arm64` can be reused instead of downloading the ~500 MB package again. The package is
-downloaded to a temporary file in the cache, read once, and deleted. A local `.pkg` / `.tgz` or another
-URL can replace Unity's (bs-arm64's `--unity-src` / `--openxr-src`).
+and `unity-openxr-<version>/`. The package is downloaded to a temporary file in the cache, read once,
+and deleted. A local `.pkg` / `.tgz` or another URL can replace Unity's (bs-arm64's `--unity-src` /
+`--openxr-src`).
+
+The catalog pins the runtime tarball; the tarball's `runtime.json` pins Unity's files. Every player
+file and the unpatched `UnityOpenXR.dll` must match their SHA-256 in `runtime.json`:
+
+- after extracting, before anything goes into the cache. A mismatch fails the install and caches
+  nothing;
+- on every install, for files already in the cache. A cached player that doesn't match is discarded
+  and extracted again; a cached `UnityOpenXR.dll` is downloaded again.
+
+The cache keeps the unpatched DLL (`UnityOpenXR.uwp.dll`), and every install patches it again into
+`UnityOpenXR.dll`. A player that bs-arm64 already extracted into `~/.cache/bs-arm64` is reused, after
+the same check, instead of downloading the ~500 MB package again. bs-arm64's `UnityOpenXR.dll` is
+already patched and can't be checked, so it isn't reused.
 
 ## Launch
 

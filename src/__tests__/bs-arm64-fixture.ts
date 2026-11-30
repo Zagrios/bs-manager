@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,13 +24,26 @@ export const RUNTIME_DLLS = [
     "ucrtbs64.dll", "vcruntime140.dll", "msvcp140.dll",
 ];
 
+/** The fake Unity player's PLAYER_FILES (in Variations/win_arm64_player_nondevelopment_mono/) */
+export const UNITY_PLAYER: Record<string, string> = Object.fromEntries(
+    ["WindowsPlayer.exe", "UnityPlayer.dll", "UnityCrashHandler64.exe", "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll"]
+        .map(name => [name, `ARM64 unity ${name}`]));
+
+export function sha256(data: string | Buffer): string {
+    return createHash("sha256").update(data).digest("hex");
+}
+
 export function testManifest(overrides: Partial<RuntimeManifest> = {}): RuntimeManifest {
     return {
-        format: 1,
+        format: 2,
         version: "0.5.0",
         protonTag: PROTON_TAG,
         protonVersions: [PROTON_TAG, "proton-11.0-3b"],
-        unity: { version: UNITY_VERSION, changeset: "157d81624ddf", openxrVersion: OPENXR_VERSION },
+        unity: {
+            version: UNITY_VERSION, changeset: "157d81624ddf", openxrVersion: OPENXR_VERSION,
+            playerSha256: Object.fromEntries(Object.entries(UNITY_PLAYER).map(([name, data]) => [name, sha256(data)])),
+            openxrSha256: sha256(openxrDll()),
+        },
         monomodCore: { version: "1.3.4", replaces: "1\\.3\\.3(-alpha\\.dev)?\\+aa4a84749" },
         bsVersions: ["1.40.9", "1.44.1"],
         bsipaVersions: ["4.3.7"],
@@ -91,10 +105,10 @@ export class BsArm64Device {
         write(path.join(this.steam, "config/loginusers.vdf"), `"users"\n{\n\t"${STEAM_USER}"\n\t{\n\t\t"MostRecent"\t\t"1"\n\t}\n}\n`);
 
         const unity = path.join(this.cache, `unity-${UNITY_VERSION}`, "Variations/win_arm64_player_nondevelopment_mono");
-        for (const name of ["WindowsPlayer.exe", "UnityPlayer.dll", "UnityCrashHandler64.exe", "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll"]) {
-            write(path.join(unity, name), `ARM64 unity ${name}`);
+        for (const [name, data] of Object.entries(UNITY_PLAYER)) {
+            write(path.join(unity, name), data);
         }
-        write(path.join(this.cache, `unity-openxr-${OPENXR_VERSION}/UnityOpenXR.dll`), "ARM64 XR");
+        write(path.join(this.cache, `unity-openxr-${OPENXR_VERSION}/UnityOpenXR.uwp.dll`), openxrDll());
         for (const name of RUNTIME_DLLS) {
             write(path.join(this.runtime, name), `new artifact ${name}`);
         }
@@ -264,7 +278,10 @@ export function gnuTgz(members: TarMember[]): Buffer {
     return gzipSync(Buffer.concat(parts));
 }
 
-/** Minimal ARM64 PE with the UWP imports the OpenXR patch rewrites (bs-arm64's test_fetch.openxr_dll). */
+/**
+ * Minimal ARM64 PE with the UWP imports the OpenXR patch rewrites (bs-arm64's test_fetch.openxr_dll);
+ * testManifest pins the default one.
+ */
 export function openxrDll(options: { machine?: number; extraImport?: boolean } = {}): Buffer {
     const data = Buffer.alloc(2048);
     const pe = 0x80;

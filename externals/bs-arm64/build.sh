@@ -376,18 +376,25 @@ PY
 
     # What BSManager needs to install this runtime, from versions.env
     PROTON_TAG=$PROTON_TAG PROTON_TAGS=$PROTON_TAGS UNITY_VERSION=$UNITY_VERSION UNITY_CHANGESET=$UNITY_CHANGESET \
-    UNITY_OPENXR_VERSION=$UNITY_OPENXR_VERSION MONOMOD_CORE_VERSION=$MONOMOD_CORE_VERSION \
+    UNITY_OPENXR_VERSION=$UNITY_OPENXR_VERSION UNITY_PLAYER_SHA256=$UNITY_PLAYER_SHA256 \
+    UNITY_OPENXR_SHA256=$UNITY_OPENXR_SHA256 MONOMOD_CORE_VERSION=$MONOMOD_CORE_VERSION \
     MONOMOD_CORE_MATCH=$MONOMOD_CORE_MATCH BS_VERSIONS=$BS_VERSIONS BSIPA_VERSIONS=$BSIPA_VERSIONS \
     python3 - "$version" "${RELEASE_DLLS[@]}" > "$stage/runtime.json" <<'PY'
-import json, os, sys
+import json, os, re, sys
 env = os.environ
+hex64 = re.compile(r'[0-9a-f]{64}')
+player = dict(pin.split('=', 1) for pin in env["UNITY_PLAYER_SHA256"].split())
+bad = [k for k, v in player.items() if not hex64.fullmatch(v)]
+if not player or bad or not hex64.fullmatch(env["UNITY_OPENXR_SHA256"]):
+    sys.exit('versions.env: invalid UNITY_PLAYER_SHA256 or UNITY_OPENXR_SHA256')
 print(json.dumps({
-    "format": 1,
+    "format": 2,
     "version": sys.argv[1],
     "protonTag": env["PROTON_TAG"],
     "protonVersions": env["PROTON_TAGS"].split(),
     "unity": {"version": env["UNITY_VERSION"], "changeset": env["UNITY_CHANGESET"],
-              "openxrVersion": env["UNITY_OPENXR_VERSION"]},
+              "openxrVersion": env["UNITY_OPENXR_VERSION"],
+              "playerSha256": player, "openxrSha256": env["UNITY_OPENXR_SHA256"]},
     "monomodCore": {"version": env["MONOMOD_CORE_VERSION"], "replaces": env["MONOMOD_CORE_MATCH"]},
     "bsVersions": env["BS_VERSIONS"].split(),
     "bsipaVersions": env["BSIPA_VERSIONS"].split(),

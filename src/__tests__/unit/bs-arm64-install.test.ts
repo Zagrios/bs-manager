@@ -4,7 +4,8 @@ import { BsArm64ErrorCode } from "main/services/bs-arm64/bs-arm64-error";
 import { getBsArm64Status, installBsArm64Runtime, uninstallBsArm64Runtime } from "main/services/bs-arm64/bs-arm64-install";
 import { OPENXR_RUNTIME_JSON } from "main/services/bs-arm64/bs-arm64-prefix";
 import { BsArm64Instance } from "main/services/bs-arm64/bs-arm64-instance";
-import { BsArm64Device, PROTON_TAG, read, write } from "../bs-arm64-fixture";
+import { patchUnityOpenXr } from "main/services/bs-arm64/openxr-patch";
+import { BsArm64Device, openxrDll, PROTON_TAG, read, write } from "../bs-arm64-fixture";
 
 describe("native ARM64 runtime install / uninstall", () => {
     let device: BsArm64Device;
@@ -37,7 +38,7 @@ describe("native ARM64 runtime install / uninstall", () => {
         expect(read(device.inInstance("Beat Saber.exe")).toString()).toBe(`${player}WindowsPlayer.exe`);
         expect(read(device.inInstance("UnityPlayer.dll")).toString()).toBe(`${player}UnityPlayer.dll`);
         expect(read(device.inInstance("MonoBleedingEdge/EmbedRuntime/MonoPosixHelper.dll")).toString()).toBe("new artifact MonoPosixHelper.dll");
-        expect(read(device.inInstance("Beat Saber_Data/Plugins/ARM64/UnityOpenXR.dll")).toString()).toBe("ARM64 XR");
+        expect(read(device.inInstance("Beat Saber_Data/Plugins/ARM64/UnityOpenXR.dll"))).toEqual(patchUnityOpenXr(openxrDll()));
         expect(read(device.inInstance("openxr_loader.dll")).toString()).toBe("new artifact openxr_loader.dll");
         expect(read(device.inInstance(".bs-arm64/backup/Beat Saber.exe")).toString()).toBe(device.originals["Beat Saber.exe"]);
         expect(state("added").split("\n")).toEqual([

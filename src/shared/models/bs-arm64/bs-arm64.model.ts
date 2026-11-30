@@ -2,8 +2,10 @@
  * Native ARM64 build of Beat Saber for ARM64 Proton (e.g. the Steam Frame).
  * BSManager builds the runtime itself (externals/bs-arm64) and publishes it as GitHub releases of
  * its own repository, tagged bs-arm64-v<version>. It only installs the releases listed in its
- * catalog, assets/jsons/bs-arm64-releases.json, and checks every download against the SHA-256
- * pinned there before unpacking it. Nothing from the release is run: BSManager installs it.
+ * catalog, assets/jsons/bs-arm64-releases.json, and checks the release's tarball against the
+ * SHA-256 pinned there before unpacking it. The tarball's runtime.json pins the Unity files
+ * BSManager downloads from Unity; they are checked before they are used, also from the cache.
+ * Nothing from the release is run: BSManager installs it.
  */
 
 export const BS_ARM64_REPOSITORY = "Zagrios/bs-manager";
