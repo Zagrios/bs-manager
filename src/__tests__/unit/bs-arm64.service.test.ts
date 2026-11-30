@@ -693,6 +693,13 @@ describe("prepareLaunch", () => {
         expect(events).toEqual([]);
     });
 
+    it("never installs into the copy Steam installed", async () => {
+        const steamCopy = { ...VERSION, steam: true } as BSVersion;
+        await expect(service.prepareLaunch(steamCopy, instance, [], e => events.push(e))).resolves.toBeUndefined();
+        expect(install).not.toHaveBeenCalled();
+        expect(events).toEqual([]);
+    });
+
     it("launches x64 when the install fails", async () => {
         await installedAs("bs-arm64-v0.4.0");
         installFails = true;

@@ -65,7 +65,8 @@
                     "NOT_LINUX_ARM64": "Only available on ARM64 Linux.",
                     "PROTON_NOT_ARM64": "Not available: select \"Proton 11.0 (ARM64)\" in the settings.",
                     "NO_RELEASE": "Not available for this Proton build ({proton}) yet. Beat Saber runs through emulation until it is.",
-                    "VERSION_NOT_SUPPORTED": "Not available for this version (supported: {versions}). Beat Saber runs through emulation."
+                    "VERSION_NOT_SUPPORTED": "Not available for this version (supported: {versions}). Beat Saber runs through emulation.",
+                    "STEAM_COPY": "Not available for the copy of Beat Saber installed by Steam. Add a version in BSManager to play it natively."
                 },
                 "mods-unavailable": {
                     "NO_BSIPA": "BeatMods has no mods for this Beat Saber version yet.",

@@ -255,6 +255,11 @@ export class BsArm64Service {
         if (!this.isLinuxArm64()) {
             return { unsupported: BsArm64Unsupported.NOT_LINUX_ARM64 };
         }
+        // Steam updates its copy in place and launches it with its own prefix, where the runtime
+        // isn't installed; and a restore after an update would put old game files back
+        if (version.steam) {
+            return { unsupported: BsArm64Unsupported.STEAM_COPY };
+        }
         if (!tryit(() => this.linux.isArm64Wine()).result) {
             return { unsupported: BsArm64Unsupported.PROTON_NOT_ARM64 };
         }
@@ -401,7 +406,8 @@ export class BsArm64Service {
         }
 
         const { unsupported, match } = await this.getAvailability(version);
-        if (unsupported && unsupported !== BsArm64Unsupported.PROTON_NOT_ARM64 && !this.catalog?.fresh && (await this.instanceState(versionPath)).ready) {
+        const catalogMayBeOutdated = unsupported === BsArm64Unsupported.NO_RELEASE || unsupported === BsArm64Unsupported.VERSION_NOT_SUPPORTED;
+        if (catalogMayBeOutdated && !this.catalog?.fresh && (await this.instanceState(versionPath)).ready) {
             // Offline (or GitHub unreachable): the catalog may just not know the installed release.
             // A working native build stays as it is rather than being removed until the next launch.
             log.info(`Native ARM64 build not in the offline catalog (${unsupported}), launching the installed one`);

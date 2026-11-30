@@ -37,6 +37,8 @@ export interface BsArm64Release {
 
 export enum BsArm64Unsupported {
     NOT_LINUX_ARM64 = "NOT_LINUX_ARM64",
+    // The copy Steam installed and updates: its files must stay as Steam left them
+    STEAM_COPY = "STEAM_COPY",
     PROTON_NOT_ARM64 = "PROTON_NOT_ARM64",
     NO_RELEASE = "NO_RELEASE",
     VERSION_NOT_SUPPORTED = "VERSION_NOT_SUPPORTED",
