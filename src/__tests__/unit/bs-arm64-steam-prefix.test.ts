@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { Dirent, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -195,11 +195,24 @@ describe("runtime.json", () => {
         expect(isProtonTested("GE-Proton11-7", ["proton-11.0-3"])).toBe(false);
     });
 
-    it("verifies SHA256SUMS", async () => {
-        const sum = (rel: string) => createHash("sha256").update(`new artifact ${rel}`).digest("hex");
-        writeFileSync(path.join(device.runtime, "SHA256SUMS"),
-            `${sum("dxgi.dll")}  dxgi.dll\n${sum("d3d11.dll")}  d3d11.dll\n${sum("x")}  missing.dll\n${sum("x")}  ../escape\n`);
+    it("verifies SHA256SUMS: every line, every listed file, every file listed", async () => {
+        const files = (readdirSync(device.runtime, { recursive: true, withFileTypes: true }) as Dirent[])
+            .filter(entry => entry.isFile() && entry.name !== "SHA256SUMS")
+            .map(entry => path.relative(device.runtime, path.join(entry.parentPath, entry.name)).split(path.sep).join("/"));
+        const sums = files.map(rel => `${createHash("sha256").update(readFileSync(path.join(device.runtime, rel))).digest("hex")}  ${rel}\n`).join("");
+        const sumsFile = path.join(device.runtime, "SHA256SUMS");
+        writeFileSync(sumsFile, sums);
+        expect(await verifyRuntimeChecksums(device.runtime)).toEqual([]);
+
         write(path.join(device.runtime, "d3d11.dll"), "changed");
-        expect(await verifyRuntimeChecksums(device.runtime)).toEqual(["d3d11.dll", "missing.dll", "../escape"]);
+        write(path.join(device.runtime, "extra.dll"), "not in the release");
+        const any = "0".repeat(64);
+        writeFileSync(sumsFile, `${sums}${any}  missing.dll\n${any}  ../escape\n`);
+        expect(await verifyRuntimeChecksums(device.runtime)).toEqual(["d3d11.dll", "missing.dll", "../escape", "extra.dll"]);
+
+        writeFileSync(sumsFile, "");
+        expect(await verifyRuntimeChecksums(device.runtime)).toEqual(["SHA256SUMS"]);
+        writeFileSync(sumsFile, `${sums}not a checksum line\n`);
+        expect(await verifyRuntimeChecksums(device.runtime)).toEqual(["SHA256SUMS"]);
     });
 });

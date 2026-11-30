@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { PLAYER_FILES } from "./unity-fetch";
@@ -127,18 +127,35 @@ export function sha256File(file: string): Promise<string> {
     });
 }
 
+/** Files under dir, as paths relative to it with "/" separators. */
+async function listRuntimeFiles(dir: string, rel = ""): Promise<string[]> {
+    const entries = await readdir(path.join(dir, rel), { withFileTypes: true });
+    const nested = await Promise.all(entries.map(entry => {
+        const child = rel ? `${rel}/${entry.name}` : entry.name;
+        return entry.isDirectory() ? listRuntimeFiles(dir, child) : Promise.resolve([child]);
+    }));
+    return nested.flat();
+}
+
 /**
- * Checks every file listed in the release's SHA256SUMS (sha256sum format, written by build.sh).
- * Returns the relative paths that are missing or differ; empty when the runtime is intact.
+ * Checks the unpacked runtime against the release's SHA256SUMS (sha256sum format, written by
+ * build.sh): every line must be a checksum, every listed file must match, and every file must be
+ * listed. Returns what is wrong (paths, or "SHA256SUMS" itself); empty when the runtime is intact.
  */
 export async function verifyRuntimeChecksums(runtimeDir: string): Promise<string[]> {
     const sums = await readFile(path.join(runtimeDir, "SHA256SUMS"), "utf8");
-    const entries = sums.split("\n").map(line => /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim())).filter(Boolean);
+    const lines = sums.split("\n").map(line => line.trim()).filter(Boolean);
+    const entries = lines.map(line => /^([0-9a-f]{64}) [ *](.+)$/.exec(line));
+    if (!entries.length || entries.some(entry => !entry)) {
+        return ["SHA256SUMS"];
+    }
     // The files are independent: hash them all at once; bad keeps the order of SHA256SUMS
     const ok = await Promise.all(entries.map(async ([, expected, rel]) => {
         const file = path.resolve(runtimeDir, rel);
         if (!file.startsWith(path.resolve(runtimeDir) + path.sep)) { return false; }
         return (await sha256File(file).catch((): string => null)) === expected;
     }));
-    return entries.filter((_, i) => !ok[i]).map(([, , rel]) => rel);
+    const listed = new Set(entries.map(([, , rel]) => rel.replaceAll("\\", "/")));
+    const unlisted = (await listRuntimeFiles(runtimeDir)).filter(rel => rel !== "SHA256SUMS" && !listed.has(rel));
+    return [...entries.filter((_, i) => !ok[i]).map(([, , rel]) => rel), ...unlisted];
 }
