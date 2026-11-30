@@ -15,6 +15,31 @@ def build_path(arg, base):
     return path
 
 
+def last_word(text):
+    """The identifier text ends with ('' if it doesn't end with one)."""
+    return re.split(r'\W', text)[-1]
+
+
+def split_params(params):
+    """'T1 a, T2 * b' -> (['a', 'b'], ['T1', 'T2 *']): a parameter's name is its last identifier."""
+    plist = [p.strip() for p in params.split(',')] if params else []
+    pnames = [last_word(p) for p in plist]
+    if '' in pnames:
+        sys.exit(f'gen.py: unnamed parameter in ({params})')
+    ptypes = [p[:p.rfind(n)].strip() for p, n in zip(plist, pnames)]
+    return pnames, ptypes
+
+
+def virtual_method_name(line):
+    """'virtual <type> Name( ...' -> 'Name', the first identifier followed by '('; else None."""
+    virtual = re.match(r'\s*virtual\s', line)
+    if not virtual:
+        return None
+    rest = line[virtual.end():]
+    paren = re.search(r'\w\s*\(', rest)  # at the identifier's last character
+    return last_word(rest[:paren.start() + 1]) if paren else None
+
+
 if len(sys.argv) != 3:
     sys.exit('usage: gen.py <proton/lsteamclient dir> <output dir>')
 LSC, OUT = build_path(sys.argv[1], 'deps/proton'), build_path(sys.argv[2], 'obj')
@@ -22,17 +47,24 @@ SDK = f'{LSC}/steamworks_sdk_161'
 flat = open(f'{SDK}/steam_api_flat.h').read()
 
 # flat methods: S_API <ret> SteamAPI_<ISteamX>_<Method>( <ISteamX>* self, ... );
-decl_re = re.compile(r'^S_API (.+?)\s*\b(SteamAPI_(I[A-Za-z]+)_([A-Za-z0-9_]+))\(\s*(\3\s*\*\s*self)\s*(?:,\s*(.*?))?\s*\);', re.M)
+# Neighbouring parts never compete for the same characters (the return type and the
+# parameters end on a non-blank), so a failed match does not backtrack between them.
+decl_re = re.compile(r'''
+    ^S_API\ ([^\S\n]|.*?\S)\s*\b                  # return type
+    (SteamAPI_(I[A-Za-z]+)_((?a:\w+)))\(          # flat name, interface, method (ASCII)
+    \s*\3\s*\*\s*self\s*
+    (?:,\s*(?!\s)((?:.*?\S)??)\s*)?               # parameters after self
+    \);''', re.M | re.X)
 methods = {}  # class -> list of (flatname, method, ret, params)
 for m in decl_re.finditer(flat):
-    ret, fname, cls, meth, _, params = m.groups()
+    ret, fname, cls, meth, params = m.groups()
     methods.setdefault(cls, []).append((fname, meth, ret.strip(), (params or '').strip()))
 
 # lsteamclient vtables: winI<Class>_<VER>_vtables ... VTABLE_ADD_FUNC(winI<Class>_<VER>_<Method>)
 vtables = {}  # (cls, ver) -> [method names]
 for path in glob.glob(f'{LSC}/winI*.c'):
     src = open(path).read()
-    for vm in re.finditer(r'__ASM_VTABLE\((winI[A-Za-z]+)_([A-Za-z0-9_]+?),\s*((?:\s*VTABLE_ADD_FUNC\([^)]*\))+)', src):
+    for vm in re.finditer(r'__ASM_VTABLE\((winI[A-Za-z]+)_((?a:\w+?)),\s*((?:\s*VTABLE_ADD_FUNC\([^)]*\))+)', src):
         cls, ver, body = vm.groups()
         names = re.findall(r'VTABLE_ADD_FUNC\(\w+?_' + re.escape(ver) + r'_(\w+)\)', body)
         vtables[(cls[3:] if cls.startswith('win') else cls, ver)] = names
@@ -44,7 +76,6 @@ for path in glob.glob(f'{LSC}/winI*.c'):
 
 # flat name -> lsteamclient method name, derived from STEAM_FLAT_NAME overloads in the SDK headers
 overload = {}  # (cls, flatmeth) -> lsteamclient name
-inline_only = set()
 for hdr in glob.glob(f'{SDK}/*.h'):
     src = open(hdr, encoding="latin-1").read()
     for cm in re.finditer(r'\nclass (I\w+)\s*\n?\{(.*?)\n\};', src, re.S):
@@ -54,15 +85,12 @@ for hdr in glob.glob(f'{SDK}/*.h'):
         for line in body.split('\n'):
             fm = re.search(r'STEAM_FLAT_NAME\(\s*(\w+)\s*\)', line)
             if fm: pending_flat = fm.group(1); continue
-            vm = re.search(r'^\s*virtual\s+.*?\b(\w+)\s*\(', line)
-            if vm:
-                name = vm.group(1); count[name] = count.get(name, 0) + 1
+            name = virtual_method_name(line)
+            if name:
+                count[name] = count.get(name, 0) + 1
                 lname = name if count[name] == 1 else f'{name}_{count[name]}'
                 overload[(cls, pending_flat or name)] = lname
                 pending_flat = None
-            elif re.search(r'^\s*(inline\s+)?[\w:<> *&]+\s+\**(\w+)\s*\(', line) and pending_flat is None:
-                im = re.search(r'(\w+)\s*\(', line)
-                inline_only.add((cls, im.group(1)))
 
 VERSIONS = {
  'ISteamClient': 'SteamClient021', 'ISteamUser': 'SteamUser023', 'ISteamFriends': 'SteamFriends017',
@@ -100,10 +128,7 @@ for cls, ms in methods.items():
             continue  # inline SDK helper, implemented in steam_api_helpers.cpp
         idx = vt.index(lname)
         wname = f'win{cls}_{ver}_{lname}'
-        plist = [p.strip() for p in params.split(',')] if params else []
-        # split "type name" -> name is last identifier
-        pnames = [re.findall(r'(\w+)\s*$', p)[0] for p in plist]
-        ptypes = [p[:p.rfind(n)].strip() for p, n in zip(plist, pnames)]
+        pnames, ptypes = split_params(params)
         args = ', '.join(pnames)
         # Games built against an older SDK ask for older interface versions; hand them ours.
         remap = '    pchVersion = shim_map_interface_version(pchVersion);\n' if cls == 'ISteamClient' and 'pchVersion' in pnames else ''
@@ -151,9 +176,7 @@ LEGACY = [
 ]
 for fname, cls, ver, meth, ret, params, obj in LEGACY:
     idx = vtables[(cls, ver)].index(meth)
-    plist = [p.strip() for p in params.split(',')] if params else []
-    pnames = [re.findall(r'(\w+)\s*$', p)[0] for p in plist]
-    ptypes = [p[:p.rfind(n)].strip() for p, n in zip(plist, pnames)]
+    pnames, ptypes = split_params(params)
     target = 'self' if obj == 'self' else f'shim_legacy_user_interface("{ver}")'
     fail = '0' if ret != 'bool' else 'false'
     out.append(f'S_API {ret} {fname}( void* self{", " + params if params else ""} )\n'
