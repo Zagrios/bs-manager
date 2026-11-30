@@ -42,8 +42,9 @@ log() { printf '\n==> %s\n' "$*"; }
 
 # Mark a PE file as a Wine builtin so Wine resolves it through WINEDLLPATH and loads
 # its unix half (<name>.so) from there.
-mark_wine_builtin() {
-    python3 - "$1" <<'PY'
+mark_wine_builtin() { # <dll>
+    local dll=$1
+    python3 - "$dll" <<'PY'
 import struct, sys
 d = bytearray(open(sys.argv[1], 'rb').read())
 assert struct.unpack_from('<I', d, 0x3c)[0] >= 0x60, 'DOS stub too small for the builtin marker'
@@ -54,7 +55,7 @@ PY
 
 git_fetch_commit() { # <url> <commit|tag> <dir>
     local url=$1 rev=$2 dir=$3
-    [ -d "$dir/.git" ] && return 0
+    [[ -d "$dir/.git" ]] && return 0
     git init -q "$dir"
     git -C "$dir" remote add origin "$url"
     git -C "$dir" fetch -q --depth 1 origin "$rev"
@@ -62,7 +63,7 @@ git_fetch_commit() { # <url> <commit|tag> <dir>
 }
 
 step_toolchain() {
-    [ -x "$CC" ] && return 0
+    [[ -x "$CC" ]] && return 0
     log "llvm-mingw $LLVM_MINGW_VERSION ($HOST_ARCH host)"
     local name=llvm-mingw-$LLVM_MINGW_VERSION-ucrt-ubuntu-22.04-$HOST_ARCH
     curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$name.tar.xz" | tar xJ -C "$DEPS"
@@ -71,28 +72,28 @@ step_toolchain() {
 
 step_fetch() {
     log "sources"
-    [ -d "$PROTON/.git" ] || git clone -q --depth 1 --branch "$PROTON_TAG" https://github.com/ValveSoftware/Proton.git "$PROTON"
+    [[ -d "$PROTON/.git" ]] || git clone -q --depth 1 --branch "$PROTON_TAG" https://github.com/ValveSoftware/Proton.git "$PROTON"
     git_fetch_commit https://github.com/ValveSoftware/wine.git "$WINE_COMMIT" "$WINE"
-    if [ ! -d "$DEPS/dxvk/.git" ]; then
+    if [[ ! -d "$DEPS/dxvk/.git" ]]; then
         git clone -q https://github.com/ValveSoftware/dxvk.git "$DEPS/dxvk"
         git -C "$DEPS/dxvk" checkout -q "$DXVK_COMMIT"
         git -C "$DEPS/dxvk" submodule update -q --init --recursive
     fi
-    [ -d "$DEPS/OpenXR-SDK/.git" ] || git clone -q --depth 1 --branch "$OPENXR_SDK_TAG" https://github.com/KhronosGroup/OpenXR-SDK.git "$DEPS/OpenXR-SDK"
-    [ -d "$DEPS/zlib-$ZLIB_VERSION" ] || curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar xz -C "$DEPS"
+    [[ -d "$DEPS/OpenXR-SDK/.git" ]] || git clone -q --depth 1 --branch "$OPENXR_SDK_TAG" https://github.com/KhronosGroup/OpenXR-SDK.git "$DEPS/OpenXR-SDK"
+    [[ -d "$DEPS/zlib-$ZLIB_VERSION" ]] || curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar xz -C "$DEPS"
     git_fetch_commit https://github.com/nike4613/BeatSaber-IPA-Reloaded.git "$BSIPA_COMMIT" "$DEPS/bsipa"
-    [ -f "$DEPS/zlib-helper.c" ] || curl -fsSL -o "$DEPS/zlib-helper.c" \
+    [[ -f "$DEPS/zlib-helper.c" ]] || curl -fsSL -o "$DEPS/zlib-helper.c" \
         "https://raw.githubusercontent.com/Unity-Technologies/mono/$UNITY_MONO_COMMIT/support/zlib-helper.c"
-    [ -f "$DEPS/mono-LICENSE" ] || curl -fsSL -o "$DEPS/mono-LICENSE" \
+    [[ -f "$DEPS/mono-LICENSE" ]] || curl -fsSL -o "$DEPS/mono-LICENSE" \
         "https://raw.githubusercontent.com/Unity-Technologies/mono/$UNITY_MONO_COMMIT/LICENSE"
 }
 
 # widl/winebuild plus the IDL-generated and Vulkan headers that Wine-style PE
 # modules (lsteamclient, wineopenxr) need. Only tools and headers are built.
 step_wine_tools() {
-    [ -x "$WINE_TOOLS/tools/winebuild/winebuild" ] && [ -f "$WINE_TOOLS/include/d3d11.h" ] && return 0
+    [[ -x "$WINE_TOOLS/tools/winebuild/winebuild" ]] && [[ -f "$WINE_TOOLS/include/d3d11.h" ]] && return 0
     log "wine tools and headers"
-    (cd "$WINE" && [ -f configure ] || autoreconf -f)
+    (cd "$WINE" && [[ -f configure ]] || autoreconf -f)
     (cd "$WINE" && tools/make_specfiles >/dev/null && { tools/make_makefiles >/dev/null 2>&1 || true; })
     (cd "$WINE/dlls/winevulkan" && python3 make_vulkan -x vk.xml -X video.xml)
     mkdir -p "$WINE_TOOLS"
@@ -106,7 +107,7 @@ step_wine_tools() {
     PATH=$TC/bin:$PATH make -C "$WINE_TOOLS" -j"$JOBS" tools/widl/widl tools/winebuild/winebuild >/dev/null
     # shellcheck disable=SC2086
     PATH=$TC/bin:$PATH make -C "$WINE_TOOLS" -k -j"$JOBS" $headers >/dev/null 2>&1 || true
-    [ -f "$WINE_TOOLS/include/d3d11.h" ] || { echo "header generation failed" >&2; exit 1; }
+    [[ -f "$WINE_TOOLS/include/d3d11.h" ]] || { echo "header generation failed" >&2; exit 1; }
 }
 
 # Build only the private ARM64 CRT DLLs in an isolated copy of Proton's Wine source.
@@ -117,7 +118,7 @@ step_wine_runtime() {
     local src=$OBJ/wine-runtime-src b=$OBJ/wine-runtime fingerprint
     fingerprint=$( { printf '%s\n' "$WINE_COMMIT" "$LLVM_MINGW_VERSION";
                      sha256sum "$ROOT/build.sh" "$ROOT/patches/wine/"*.patch; } | sha256sum | cut -d' ' -f1)
-    if [ "$(cat "$src/.bs-arm64-inputs" 2>/dev/null || true)" != "$fingerprint" ]; then
+    if [[ "$(cat "$src/.bs-arm64-inputs" 2>/dev/null || true)" != "$fingerprint" ]]; then
         rm -rf "${src:?}" "${b:?}"
         mkdir -p "$src" "$b"
         git -C "$WINE" archive "$WINE_COMMIT" | tar x -C "$src"
@@ -129,7 +130,7 @@ step_wine_runtime() {
         (cd "$src/dlls/winevulkan" && python3 make_vulkan -x vk.xml -X video.xml)
         printf '%s\n' "$fingerprint" > "$src/.bs-arm64-inputs"
     fi
-    if [ ! -f "$b/Makefile" ]; then
+    if [[ ! -f "$b/Makefile" ]]; then
         (cd "$b" && PATH="$TC/bin:$PATH" "$src/configure" --enable-archs=aarch64 --disable-tests \
             --without-x --without-freetype --without-fontconfig --without-gstreamer --without-vulkan \
             --without-wayland --without-alsa --without-pulse --without-dbus --without-gnutls \
@@ -158,9 +159,10 @@ wine_pe_flags() { # <module source dir>
 
 # Import library for a Wine dll, generated from its .spec (exports Wine-internal symbols).
 wine_import_lib() { # <module> <out.a>
-    local def=$OBJ/$1.def
-    "$WINE_TOOLS/tools/winebuild/winebuild" --def -m64 --target aarch64-windows -E "$WINE/dlls/$1/$1.spec" -o "$def"
-    "$DLLTOOL" -m arm64 -d "$def" -l "$2"
+    local module=$1 lib=$2
+    local def=$OBJ/$module.def
+    "$WINE_TOOLS/tools/winebuild/winebuild" --def -m64 --target aarch64-windows -E "$WINE/dlls/$module/$module.spec" -o "$def"
+    "$DLLTOOL" -m arm64 -d "$def" -l "$lib"
 }
 
 step_lsteamclient() {
@@ -221,7 +223,7 @@ step_steam_api() {
     $CXX -shared -Os -s -static -o "$OUT/steam_api64.dll" "$o"/flat_generated.o "$o"/steam_api_core.o "$o"/steam_api_helpers.o "$o"/fpcr_fix.o
     local size
     size=$(stat -c %s "$OUT/steam_api64.dll")
-    [ "$size" -lt $((350 * 1024)) ] || { echo "steam_api64.dll is $size bytes; must stay below 350 KB (BSIPA anti-piracy heuristic)" >&2; exit 1; }
+    [[ "$size" -lt $((350 * 1024)) ]] || { echo "steam_api64.dll is $size bytes; must stay below 350 KB (BSIPA anti-piracy heuristic)" >&2; exit 1; }
 }
 
 step_openxr_loader() {
@@ -274,7 +276,7 @@ cpu_family = 'aarch64'
 cpu = 'aarch64'
 endian = 'little'
 EOF
-    [ -f "$b/build.ninja" ] || meson setup --cross-file "$OBJ/dxvk-cross-aarch64.txt" --buildtype release -Dbuild_id=false "$b" "$src" >/dev/null
+    [[ -f "$b/build.ninja" ]] || meson setup --cross-file "$OBJ/dxvk-cross-aarch64.txt" --buildtype release -Dbuild_id=false "$b" "$src" >/dev/null
     ninja -C "$b" >/dev/null
     cp "$b/src/dxgi/dxgi.dll" "$b/src/d3d11/d3d11.dll" "$OUT/"
 }
@@ -313,7 +315,7 @@ step_monomod() {
     local src=$DEPS/monomod-core-$MONOMOD_CORE_VERSION pkg
     mkdir -p "$src"
     pkg=$src/monomod.core.$MONOMOD_CORE_VERSION.nupkg
-    [ -f "$pkg" ] || curl -fsSL -o "$pkg" \
+    [[ -f "$pkg" ]] || curl -fsSL -o "$pkg" \
         "https://api.nuget.org/v3-flatcontainer/monomod.core/$MONOMOD_CORE_VERSION/monomod.core.$MONOMOD_CORE_VERSION.nupkg"
     printf '%s  %s\n' "$MONOMOD_CORE_SHA256" "$pkg" | sha256sum -c -
     python3 - "$pkg" "$OUT/MonoMod.Core.dll" "$src/LICENSE" <<'PY'
@@ -342,7 +344,7 @@ step_package() {
     case " $PROTON_TAGS " in *" $PROTON_TAG "*) ;; *) echo "PROTON_TAGS must include PROTON_TAG ($PROTON_TAG)" >&2; exit 1 ;; esac
     local f
     for f in "${RELEASE_DLLS[@]}"; do
-        [ -f "$OUT/$f" ] || { echo "$OUT/$f missing; run the full build first" >&2; exit 1; }
+        [[ -f "$OUT/$f" ]] || { echo "$OUT/$f missing; run the full build first" >&2; exit 1; }
     done
     # Every native DLL must be pure ARM64 (0xaa64); MonoMod.Core.dll is IL.
     python3 - "$OUT" "${RELEASE_DLLS[@]}" <<'PY'
@@ -358,7 +360,7 @@ for name in sys.argv[2:]:
 if bad:
     sys.exit('not ARM64: ' + ', '.join(bad))
 PY
-    [ "$(stat -c %s "$OUT/steam_api64.dll")" -lt $((350 * 1024)) ] ||
+    [[ "$(stat -c %s "$OUT/steam_api64.dll")" -lt $((350 * 1024)) ]] ||
         { echo "steam_api64.dll must stay below 350 KB (BSIPA anti-piracy heuristic)" >&2; exit 1; }
     python3 "$ROOT/src/wine-runtime/verify.py" "$OUT"
 
@@ -458,10 +460,10 @@ PY
 ALL=(toolchain fetch wine-tools lsteamclient wineopenxr steam-api openxr-loader dxvk monoposixhelper doorstop monomod
      liv-bridge wine-runtime)
 STEPS=("$@")
-[ ${#STEPS[@]} -eq 0 ] && STEPS=("${ALL[@]}")
+[[ ${#STEPS[@]} -eq 0 ]] && STEPS=("${ALL[@]}")
 for s in "${STEPS[@]}"; do
     "step_${s//-/_}"
 done
-[ "${STEPS[*]}" = package ] && exit 0
+[[ "${STEPS[*]}" == package ]] && exit 0
 log "done"
 ls -la "$OUT"
