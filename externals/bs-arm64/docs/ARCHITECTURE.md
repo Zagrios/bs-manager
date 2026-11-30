@@ -153,3 +153,11 @@ A native launch does the same, following Beat Saber's switch (`FDMEnable` in Ste
 `localconfig.vdf`); the launch request's `foveation` option overrides it. `FDM_DEBUG` also takes a preset:
 `enable,lo`, `enable,med` or `enable,hi` (`FDM_DEBUG=help` lists every flag). The layer follows the
 eyes through OpenXR (`XR_META_foveation_eye_tracked`).
+
+Unlike Steam, a native launch uses `enable,lo` by default: on the Frame, the layer's default
+strength is very noticeable in Beat Saber, and the low preset much less so. `FDM_DEBUG` from the
+environment or the version's launch command picks another one.
+
+The layer also implements `XR_FB_foveation` and `xrUpdateSwapchainFB`, which the runtime's
+wineopenxr passes through, so a game can change the level while it runs. A mod could use that to
+foveate only during songs: Beat Saber's menus and texts are drawn in the same eye passes.

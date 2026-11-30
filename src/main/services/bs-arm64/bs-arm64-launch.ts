@@ -57,9 +57,11 @@ export function buildNativeLaunchEnv(input: NativeLaunchEnvInput): Record<string
     env.RPO_DEBUG = baseEnv.RPO_DEBUG || "enable";
     env.VK_INSTANCE_LAYERS = "VK_LAYER_VALVE_rpo";
     // Valve's foveated rendering (fdm_injection), enabled as Steam does for "Foveated Rendering".
-    // FDM_DEBUG=enable,hi (or lo, med) in the environment picks a stronger or weaker preset.
+    // Steam uses plain "enable", the layer's default strength, which is very noticeable in Beat
+    // Saber on the Frame; the low preset is much less so. FDM_DEBUG in the environment (enable,med,
+    // enable,hi, or plain enable) picks another one.
     if (input.foveation) {
-        env.FDM_DEBUG = baseEnv.FDM_DEBUG || "enable";
+        env.FDM_DEBUG = baseEnv.FDM_DEBUG || "enable,lo";
         env.VK_INSTANCE_LAYERS = "VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection";
     }
     if (input.debug) {

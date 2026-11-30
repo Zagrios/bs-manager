@@ -101,7 +101,7 @@ the Frame's non-VR frame limiter applies. On top of the inherited environment it
 - `RPO_DEBUG=enable` (an inherited value is kept) and `VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo`: Valve's
   Renderpass Optimizer, which Steam turns on for Beat Saber on the Steam Frame
 - with foveated rendering (Beat Saber's Foveated Rendering switch in Steam's `localconfig.vdf`, unless
-  the request says otherwise): `FDM_DEBUG=enable` (an inherited preset such as `enable,hi` is kept)
+  the request says otherwise): `FDM_DEBUG=enable,lo` (an inherited value such as `enable,hi` is kept)
   and `VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection`
 - with `debug`: `STEAMAPI_ARM64_LOG=1`, `XR_LOADER_DEBUG=all`, `DXVK_LOG_LEVEL=info`, and Wine's
   `+loaddll` and OpenXR channels
