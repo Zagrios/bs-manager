@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check the three game-local CRT DLLs before packaging them."""
+import os
 import struct
 import sys
 from pathlib import Path
@@ -79,8 +80,21 @@ def verify(directory):
         print(f'{name}: pure ARM64, application-local runtime verified')
 
 
+def out_dir(arg):
+    """arg resolved, if it is build.sh's out/ (or inside it); exit otherwise."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+    base_dir = os.path.realpath(os.path.join(root, 'out'))
+    path = os.path.realpath(arg)
+    if os.path.commonpath([base_dir, path]) != base_dir:
+        sys.exit(f'verify.py: {arg} is not inside {base_dir}')
+    return Path(path)
+
+
 if __name__ == '__main__':
+    if len(sys.argv) != 2:
+        sys.exit('usage: verify.py <out dir>')
+    directory = out_dir(sys.argv[1])
     try:
-        verify(Path(sys.argv[1]))
+        verify(directory)
     except (ValueError, OSError, IndexError, struct.error) as exc:
         sys.exit(str(exc))

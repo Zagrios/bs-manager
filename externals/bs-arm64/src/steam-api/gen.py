@@ -2,9 +2,22 @@
 """Generate ARM64 steam_api64 flat-API wrappers that call into lsteamclient vtables."""
 import re, glob, json, os, sys
 
+# build.sh passes paths under its own directories only; refuse anything else.
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+
+def build_path(arg, base):
+    """arg resolved, if it is inside ROOT/<base>; exit otherwise."""
+    base_dir = os.path.realpath(os.path.join(ROOT, base))
+    path = os.path.realpath(arg)
+    if os.path.commonpath([base_dir, path]) != base_dir:
+        sys.exit(f'{os.path.basename(__file__)}: {arg} is not inside {base_dir}')
+    return path
+
+
 if len(sys.argv) != 3:
     sys.exit('usage: gen.py <proton/lsteamclient dir> <output dir>')
-LSC, OUT = sys.argv[1], sys.argv[2]
+LSC, OUT = build_path(sys.argv[1], 'deps/proton'), build_path(sys.argv[2], 'obj')
 SDK = f'{LSC}/steamworks_sdk_161'
 flat = open(f'{SDK}/steam_api_flat.h').read()
 
