@@ -52,6 +52,10 @@ export function buildNativeLaunchEnv(input: NativeLaunchEnvInput): Record<string
         // Without mods, always the builtin, so Doorstop never loads.
         WINEDLLOVERRIDES: input.mods ? "winhttp=n,b" : "winhttp=b",
     };
+    // Valve's Renderpass Optimizer, which Steam turns on for Beat Saber on the Steam Frame
+    // (rpo_debug=enable in the game's Steam Frame settings). RPO_DEBUG in the environment wins.
+    env.RPO_DEBUG = baseEnv.RPO_DEBUG || "enable";
+    env.VK_INSTANCE_LAYERS = "VK_LAYER_VALVE_rpo";
     // Valve's foveated rendering (fdm_injection), enabled as Steam does for "Foveated Rendering".
     // FDM_DEBUG=enable,hi (or lo, med) in the environment picks a stronger or weaker preset.
     if (input.foveation) {

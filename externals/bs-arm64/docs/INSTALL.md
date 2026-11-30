@@ -98,6 +98,8 @@ the Frame's non-VR frame limiter applies. On top of the inherited environment it
 - `WINEDLLPATH=<prefix>/pfx/drive_c/bs-arm64`
 - `WINEDLLOVERRIDES=winhttp=n,b` with mods (BSIPA's Doorstop), `winhttp=b` without
 - `DISPLAY=:0` and `XDG_RUNTIME_DIR=/run/user/<uid>` when unset
+- `RPO_DEBUG=enable` (an inherited value is kept) and `VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo`: Valve's
+  Renderpass Optimizer, which Steam turns on for Beat Saber on the Steam Frame
 - with foveated rendering (Beat Saber's Foveated Rendering switch in Steam's `localconfig.vdf`, unless
   the request says otherwise): `FDM_DEBUG=enable` (an inherited preset such as `enable,hi` is kept)
   and `VK_INSTANCE_LAYERS=VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection`

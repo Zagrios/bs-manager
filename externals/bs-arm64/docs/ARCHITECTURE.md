@@ -125,7 +125,7 @@ Wine builtins, symlinks to Proton's unix halves, the OpenXR runtime JSON, and `p
 Proton build the halves must match. It sets the registry value `ActiveRuntimeARM64` to that JSON.
 The full list is in [INSTALL](INSTALL.md#what-install-changes).
 
-A native launch ([`bs-arm64-launch.ts`](../../../src/main/services/bs-arm64/bs-arm64-launch.ts)) adds `WINEDLLPATH=<prefix>/pfx/drive_c/bs-arm64` and the foveation variables (below) to the
+A native launch ([`bs-arm64-launch.ts`](../../../src/main/services/bs-arm64/bs-arm64-launch.ts)) adds `WINEDLLPATH=<prefix>/pfx/drive_c/bs-arm64` and Valve's Vulkan layers (below) to the
 usual Proton and Steam variables, and starts Proton under Steam's `reaper`, as Steam does: that's how
 Steam knows a VR game is running. Without it, the Frame's non-VR frame limiter applies.
 
@@ -133,7 +133,15 @@ The Windows halves of lsteamclient and wineopenxr must match Proton's unix halve
 the launch plan refuses (`PROTON_CHANGED`) if Proton was updated after install. Rebuild for the new
 Proton and reinstall.
 
-## Foveated rendering: Valve's fdm_injection
+## Valve's Vulkan layers: rpo and fdm_injection
+
+Valve keeps Steam Frame settings for each game in Steam's app info
+(`common/steam_frame_compatibility/configuration`). Beat Saber's are `rpo_debug=enable`,
+`fdm_debug` empty and `tso_enable=0`: Steam starts it with Valve's Renderpass Optimizer
+(`RPO_DEBUG=enable`, layer `VK_LAYER_VALVE_rpo`) and no foveation preset. A native launch does the
+same; `RPO_DEBUG` from the environment wins.
+
+### Foveated rendering: fdm_injection
 
 SteamOS ships Valve's foveated rendering as one library with two halves: an implicit OpenXR layer,
 and a Vulkan layer that attaches the density map to the eye passes (DXVK's Vulkan device, so it works
@@ -143,4 +151,5 @@ them the layer stays inactive.
 
 A native launch does the same, following Beat Saber's switch (`FDMEnable` in Steam's
 `localconfig.vdf`); the launch request's `foveation` option overrides it. `FDM_DEBUG` also takes a preset:
-`enable,lo`, `enable,med`, `enable,hi` (strongest).
+`enable,lo`, `enable,med` or `enable,hi` (`FDM_DEBUG=help` lists every flag). The layer follows the
+eyes through OpenXR (`XR_META_foveation_eye_tracked`).

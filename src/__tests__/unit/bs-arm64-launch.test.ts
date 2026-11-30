@@ -61,6 +61,8 @@ describe("native ARM64 launch plan", () => {
             STEAM_COMPAT_CLIENT_INSTALL_PATH: device.steam,
             WINEDLLPATH: path.join(device.prefix, "pfx/drive_c/bs-arm64"),
             WINEDLLOVERRIDES: "winhttp=n,b",
+            RPO_DEBUG: "enable",
+            VK_INSTANCE_LAYERS: "VK_LAYER_VALVE_rpo",
         });
     });
 
@@ -87,21 +89,26 @@ describe("native ARM64 launch plan", () => {
         expect(result.env.WINEDLLOVERRIDES).toBe("winhttp=b");
     });
 
+    it("turns on Valve's Renderpass Optimizer, as Steam does for Beat Saber", async () => {
+        expect((await plan()).env).toMatchObject({ RPO_DEBUG: "enable", VK_INSTANCE_LAYERS: "VK_LAYER_VALVE_rpo" });
+        expect((await plan({ baseEnv: { RPO_DEBUG: "enable,disable_d24" } })).env.RPO_DEBUG).toBe("enable,disable_d24");
+    });
+
     it("follows Steam's Foveated Rendering switch", async () => {
-        expect((await plan()).env.VK_INSTANCE_LAYERS).toBeUndefined();
+        expect((await plan()).env.FDM_DEBUG).toBeUndefined();
         device.setFoveation(true);
         const on = await plan();
         expect(on.foveation).toBe(true);
         expect(on.env).toMatchObject({ FDM_DEBUG: "enable", VK_INSTANCE_LAYERS: "VK_LAYER_VALVE_rpo:VK_LAYER_VALVE_fdm_injection" });
         device.setFoveation(false);
-        expect((await plan()).env.VK_INSTANCE_LAYERS).toBeUndefined();
+        expect((await plan()).env.VK_INSTANCE_LAYERS).toBe("VK_LAYER_VALVE_rpo");
     });
 
     it("lets the request override the switch, and keeps an FDM_DEBUG preset", async () => {
         device.setFoveation(true);
-        expect((await plan({ foveation: false })).env.VK_INSTANCE_LAYERS).toBeUndefined();
+        expect((await plan({ foveation: false })).env.FDM_DEBUG).toBeUndefined();
         device.setFoveation(false);
-        expect((await plan({ foveation: true })).env.VK_INSTANCE_LAYERS).toBeDefined();
+        expect((await plan({ foveation: true })).env.FDM_DEBUG).toBe("enable");
         expect((await plan({ foveation: true, baseEnv: { FDM_DEBUG: "enable,hi" } })).env.FDM_DEBUG).toBe("enable,hi");
     });
 
