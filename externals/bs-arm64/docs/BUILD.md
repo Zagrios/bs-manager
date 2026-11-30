@@ -4,6 +4,10 @@
 `out/` and downloads the pinned upstream MonoMod.Core package. It works on x86_64 or aarch64 Linux;
 native output is Windows ARM64 (`aarch64-w64-mingw32`), and MonoMod.Core is managed code.
 
+Every input is pinned by content: git sources by commit (a tag is only its name), downloads by
+SHA-256 (the llvm-mingw toolchain for each build host, zlib, MonoMod.Core), all over HTTPS. A
+download that doesn't match stops the build. A new version of any of them needs its new pin.
+
 ## Requirements
 
 Debian/Ubuntu packages:
@@ -153,8 +157,10 @@ between versions. When Steam updates "Proton 11.0 (ARM64)":
    Proton checkout).
 3. If `lsteamclient/` and `wineopenxr/` are unchanged, the build can stay. Test it with the new
    Proton on the device, then add the tag to `PROTON_TAGS`.
-4. Otherwise set `PROTON_TAG` to the new tag, `WINE_COMMIT` and `DXVK_COMMIT` to its submodule
-   commits (`git -C Proton submodule status`), `PROTON_TAGS` to the new tag alone,
+4. Otherwise set `PROTON_TAG` to the new tag, `PROTON_COMMIT` to its commit
+   (`git ls-remote https://github.com/ValveSoftware/Proton.git refs/tags/<tag>`), `WINE_COMMIT` and
+   `DXVK_COMMIT` to its submodule commits (`git -C Proton submodule status`), `PROTON_TAGS` to the
+   new tag alone,
    `rm -rf deps obj out && ./build.sh`, test, and make a release (above).
 
 Proton 11.0-3, for example, regenerated `wineopenxr` for OpenXR 1.1.63, so it needed step 4. All of

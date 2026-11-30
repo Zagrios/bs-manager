@@ -58,6 +58,19 @@ open(sys.argv[1], 'wb').write(d)
 PY
 }
 
+# Downloads url to dest only if its SHA-256 is the pinned one
+download_verified() { # <url> <sha256> <dest>
+    local url=$1 sha=$2 dest=$3
+    [[ -n "$sha" ]] || { echo "no SHA-256 pinned for $url" >&2; exit 1; }
+    download -o "$dest.part" "$url"
+    if ! printf '%s  %s\n' "$sha" "$dest.part" | sha256sum -c --quiet -; then
+        rm -f "$dest.part"
+        echo "$url doesn't match its pinned SHA-256" >&2
+        exit 1
+    fi
+    mv "$dest.part" "$dest"
+}
+
 git_fetch_commit() { # <url> <commit|tag> <dir>
     local url=$1 rev=$2 dir=$3
     [[ -d "$dir/.git" ]] && return 0
@@ -70,22 +83,30 @@ git_fetch_commit() { # <url> <commit|tag> <dir>
 step_toolchain() {
     [[ -x "$CC" ]] && return 0
     log "llvm-mingw $LLVM_MINGW_VERSION ($HOST_ARCH host)"
-    local name=llvm-mingw-$LLVM_MINGW_VERSION-ucrt-ubuntu-22.04-$HOST_ARCH
-    download "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$name.tar.xz" | tar xJ -C "$DEPS"
+    local name=llvm-mingw-$LLVM_MINGW_VERSION-ucrt-ubuntu-22.04-$HOST_ARCH sha_var=LLVM_MINGW_SHA256_$HOST_ARCH
+    download_verified "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$name.tar.xz" \
+        "${!sha_var:-}" "$DEPS/$name.tar.xz"
+    tar xJf "$DEPS/$name.tar.xz" -C "$DEPS"
+    rm -f "$DEPS/$name.tar.xz"
     mv "$DEPS/$name" "$TC"
 }
 
 step_fetch() {
     log "sources"
-    [[ -d "$PROTON/.git" ]] || git clone -q --depth 1 --branch "$PROTON_TAG" https://github.com/ValveSoftware/Proton.git "$PROTON"
+    git_fetch_commit https://github.com/ValveSoftware/Proton.git "$PROTON_COMMIT" "$PROTON"
     git_fetch_commit https://github.com/ValveSoftware/wine.git "$WINE_COMMIT" "$WINE"
     if [[ ! -d "$DEPS/dxvk/.git" ]]; then
         git clone -q https://github.com/ValveSoftware/dxvk.git "$DEPS/dxvk"
         git -C "$DEPS/dxvk" checkout -q "$DXVK_COMMIT"
         git -C "$DEPS/dxvk" submodule update -q --init --recursive
     fi
-    [[ -d "$DEPS/OpenXR-SDK/.git" ]] || git clone -q --depth 1 --branch "$OPENXR_SDK_TAG" https://github.com/KhronosGroup/OpenXR-SDK.git "$DEPS/OpenXR-SDK"
-    [[ -d "$DEPS/zlib-$ZLIB_VERSION" ]] || download "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar xz -C "$DEPS"
+    git_fetch_commit https://github.com/KhronosGroup/OpenXR-SDK.git "$OPENXR_SDK_COMMIT" "$DEPS/OpenXR-SDK"
+    if [[ ! -d "$DEPS/zlib-$ZLIB_VERSION" ]]; then
+        download_verified "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" \
+            "$ZLIB_SHA256" "$DEPS/zlib-$ZLIB_VERSION.tar.gz"
+        tar xzf "$DEPS/zlib-$ZLIB_VERSION.tar.gz" -C "$DEPS"
+        rm -f "$DEPS/zlib-$ZLIB_VERSION.tar.gz"
+    fi
     git_fetch_commit https://github.com/nike4613/BeatSaber-IPA-Reloaded.git "$BSIPA_COMMIT" "$DEPS/bsipa"
     [[ -f "$DEPS/zlib-helper.c" ]] || download -o "$DEPS/zlib-helper.c" \
         "https://raw.githubusercontent.com/Unity-Technologies/mono/$UNITY_MONO_COMMIT/support/zlib-helper.c"
