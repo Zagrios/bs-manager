@@ -149,7 +149,8 @@ export class LinuxService {
         const found = await Promise.all([...new Set(libraries)].map(async library => {
             const common = path.join(library, "steamapps", "common");
             const names: string[] = await fs.readdir(common).catch((): string[] => []);
-            return names.sort(compareCodeUnits)
+            names.sort(compareCodeUnits);
+            return names
                 .map(name => path.join(common, name))
                 .filter(folder => this.isExecutableFile(path.join(folder, this.PROTON_BINARY_PREFIX)) && this.isExecutableFile(path.join(folder, this.ARM64_WINE_BINARY)))
                 .map(folder => ({ folder, build: this.getProtonBuild(folder) }));

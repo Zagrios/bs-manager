@@ -2,24 +2,14 @@
 """Extract the inline SteamNetworkingIPAddr/SteamNetworkingIdentity method bodies from
 Proton's copy of steamnetworkingtypes.h (where they sit in an '#if 0' block and the
 unions are named 'data') so steam_api_helpers.cpp can compile them."""
-import os, re, sys
+import os, re
 
-# build.sh passes paths under its own directories only; refuse anything else.
+# Fixed paths in this tree (build.sh's layout), not arguments: the generator only ever reads the
+# pinned sources in deps/ and writes into obj/.
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-
-
-def build_path(arg, base):
-    """arg resolved, if it is inside ROOT/<base>; exit otherwise."""
-    base_dir = os.path.realpath(os.path.join(ROOT, base))
-    path = os.path.realpath(arg)
-    if os.path.commonpath([base_dir, path]) != base_dir:
-        sys.exit(f'{os.path.basename(__file__)}: {arg} is not inside {base_dir}')
-    return path
-
-
-if len(sys.argv) != 3:
-    sys.exit('usage: gen_sdk_inline.py <steamworks_sdk/steamnetworkingtypes.h> <out.inc>')
-src, dst = build_path(sys.argv[1], 'deps/proton'), build_path(sys.argv[2], 'obj')
+# obj/steam-api/inc/steam is build.sh's link to the Steamworks SDK in Proton's lsteamclient
+src = os.path.join(ROOT, 'obj', 'steam-api', 'inc', 'steam', 'steamnetworkingtypes.h')
+dst = os.path.join(ROOT, 'obj', 'steam-api', 'sdk_inline_impl.inc')
 lines = open(src, encoding='latin-1').read().split('\n')
 start = next(i for i, l in enumerate(lines) if l.startswith('inline void SteamNetworkingIPAddr::Clear()'))
 end = next(i for i, l in enumerate(lines) if 'SteamNetworkingIdentity::operator==' in l)

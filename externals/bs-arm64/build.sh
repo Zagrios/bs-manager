@@ -173,7 +173,7 @@ step_wine_runtime() {
     cp "$b/dlls/ucrtbase/aarch64-windows/ucrtbs64.dll" "$OUT/"
     cp "$b/dlls/vcruntime140/aarch64-windows/vcruntime140.dll" "$OUT/"
     cp "$b/dlls/msvcp140/aarch64-windows/msvcp140.dll" "$OUT/"
-    python3 "$ROOT/src/wine-runtime/verify.py" "$OUT"
+    python3 "$ROOT/src/wine-runtime/verify.py" # checks out/
 }
 
 wine_pe_flags() { # <module source dir>
@@ -236,8 +236,9 @@ step_steam_api() {
     local src=$ROOT/src/steam-api o=$OBJ/steam-api sdk=$PROTON/lsteamclient/steamworks_sdk_161
     mkdir -p "$o/inc"
     ln -sfn "$sdk" "$o/inc/steam"
-    python3 "$src/gen.py" "$PROTON/lsteamclient" "$o"
-    python3 "$src/gen_sdk_inline.py" "$sdk/steamnetworkingtypes.h" "$o/sdk_inline_impl.inc"
+    # The generators use fixed paths in this tree: deps/proton/lsteamclient, obj/steam-api
+    python3 "$src/gen.py"
+    python3 "$src/gen_sdk_inline.py"
     # Size matters: BSIPA's anti-piracy check rejects any file named '*steam*' of 350 KB or
     # more in the game folder. No C++ runtime, no exceptions/RTTI, -Os, stripped.
     # STEAM_API_CFLAGS=-DSHIM_TRACE_CALLS: debug build that logs every flat call
@@ -318,7 +319,7 @@ step_doorstop() {
     log "winhttp.dll (BSIPA Doorstop)"
     local src=$DEPS/bsipa/Doorstop/Proxy o=$OBJ/doorstop
     mkdir -p "$o"
-    python3 "$ROOT/src/doorstop/gen_proxy_arm64.py" "$src/proxy.c" "$o/proxy_arm64.c"
+    python3 "$ROOT/src/doorstop/gen_proxy_arm64.py" # deps/bsipa/Doorstop/Proxy/proxy.c -> obj/doorstop/proxy_arm64.c
     $CC -O2 -fgnu89-inline -fno-builtin -shared -nostdlib -Wl,--entry,DllMain \
         -DUNICODE -D_UNICODE -DNDEBUG -D_WINDOWS -D_USRDLL -DNOGDI \
         -I"$ROOT/src/doorstop/shim" -I"$src" -o "$OUT/winhttp.dll" \
@@ -388,7 +389,7 @@ if bad:
 PY
     [[ "$(stat -c %s "$OUT/steam_api64.dll")" -lt $((350 * 1024)) ]] ||
         { echo "steam_api64.dll must stay below 350 KB (BSIPA anti-piracy heuristic)" >&2; exit 1; }
-    python3 "$ROOT/src/wine-runtime/verify.py" "$OUT"
+    python3 "$ROOT/src/wine-runtime/verify.py" # checks out/
 
     rm -rf "${stage:?}" "$dist/$name.tar.gz" "$dist/$name.tar.gz.sha256" "$dist/catalog-entry.json"
     mkdir -p "$stage/licenses"

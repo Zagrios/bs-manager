@@ -2,17 +2,11 @@
 """Generate ARM64 steam_api64 flat-API wrappers that call into lsteamclient vtables."""
 import re, glob, json, os, sys
 
-# build.sh passes paths under its own directories only; refuse anything else.
+# Fixed paths in this tree (build.sh's layout), not arguments: the generator only ever reads the
+# pinned Proton sources in deps/ and writes into obj/.
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-
-
-def build_path(arg, base):
-    """arg resolved, if it is inside ROOT/<base>; exit otherwise."""
-    base_dir = os.path.realpath(os.path.join(ROOT, base))
-    path = os.path.realpath(arg)
-    if os.path.commonpath([base_dir, path]) != base_dir:
-        sys.exit(f'{os.path.basename(__file__)}: {arg} is not inside {base_dir}')
-    return path
+LSC = os.path.join(ROOT, 'deps', 'proton', 'lsteamclient')
+OUT = os.path.join(ROOT, 'obj', 'steam-api')
 
 
 def last_word(text):
@@ -40,9 +34,6 @@ def virtual_method_name(line):
     return last_word(rest[:paren.start() + 1]) if paren else None
 
 
-if len(sys.argv) != 3:
-    sys.exit('usage: gen.py <proton/lsteamclient dir> <output dir>')
-LSC, OUT = build_path(sys.argv[1], 'deps/proton'), build_path(sys.argv[2], 'obj')
 SDK = f'{LSC}/steamworks_sdk_161'
 flat = open(f'{SDK}/steam_api_flat.h').read()
 
