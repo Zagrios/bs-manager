@@ -753,6 +753,28 @@ describe("prepareLaunch", () => {
     });
 });
 
+describe("installs and uninstalls", () => {
+    it("run one at a time, also after one failed", async () => {
+        (BsArm64Service as unknown as { instance?: BsArm64Service }).instance = undefined;
+        const service = BsArm64Service.getInstance() as unknown as { oneAtATime<T>(change: () => Promise<T>): Promise<T> };
+        const order: string[] = [];
+        let finishFirst!: () => void;
+        const first = service.oneAtATime(async () => {
+            order.push("first start");
+            await new Promise<void>(resolve => { finishFirst = resolve; });
+            order.push("first end");
+            throw new Error("failed");
+        });
+        const second = service.oneAtATime(async () => { order.push("second start"); });
+        await new Promise(resolve => { setTimeout(resolve, 10); });
+        expect(order).toEqual(["first start"]);
+        finishFirst();
+        await expect(first).rejects.toThrow("failed");
+        await second;
+        expect(order).toEqual(["first start", "first end", "second start"]);
+    });
+});
+
 describe("pickArm64ProtonFolder", () => {
     const catalog = [release("0.5.0", { "proton-11.0-3": asset("0.5.0", "proton-11.0-3") })];
     const experimental = { folder: "/s/common/Proton Experimental (ARM64)", build: "proton-experimental-arm64" };

@@ -219,6 +219,9 @@ export class BsArm64Service {
     // In the Flatpak: the host, where Proton runs (processes, Steam's files); else undefined, this machine
     private readonly host = this.flatpak ? flatpakHostAccess() : undefined;
 
+    // Installs and uninstalls, one at a time: the panel, a launch and a BSIPA install can each start
+    // one, and they share the release cache, the prefix and the instance's backups
+    private changes: Promise<unknown> = Promise.resolve();
     // fresh: from this repository (or the developer override) right now, not a saved or bundled copy
     private catalog?: { releases: BsArm64Release[]; time: number; fresh: boolean };
 
@@ -305,7 +308,7 @@ export class BsArm64Service {
     public install(version: BSVersion): Observable<BsArm64Progress> {
         return new Observable<BsArm64Progress>(obs => {
             const progress = (p: BsArm64Progress) => obs.next(p);
-            (async () => {
+            this.oneAtATime(async () => {
                 const versionPath = await this.localVersions.getVersionPath(version);
                 const runtime = await this.prepareRuntime(progress);
                 await installBsArm64Runtime(versionPath, {
@@ -324,7 +327,7 @@ export class BsArm64Service {
                 });
                 await fs.writeJson(path.join(versionPath, RELEASE_FILE), { tag: runtime.tag, dir: runtime.dir } satisfies InstalledRelease);
                 await this.setWantsNative(versionPath, true);
-            })().then(() => obs.complete(), err => obs.error(toBsArm64CustomError(err)));
+            }).then(() => obs.complete(), err => obs.error(toBsArm64CustomError(err)));
         });
     }
 
@@ -336,7 +339,7 @@ export class BsArm64Service {
     public uninstall(version: BSVersion, { keepChoice = false } = {}): Observable<BsArm64Progress> {
         return new Observable<BsArm64Progress>(obs => {
             const progress = (p: BsArm64Progress) => obs.next(p);
-            (async () => {
+            this.oneAtATime(async () => {
                 const versionPath = await this.localVersions.getVersionPath(version);
                 if (!keepChoice) {
                     await this.setWantsNative(versionPath, false);
@@ -351,7 +354,7 @@ export class BsArm64Service {
                     host: this.host,
                     log: message => this.log(progress, message),
                 });
-            })().then(() => obs.complete(), err => obs.error(toBsArm64CustomError(err)));
+            }).then(() => obs.complete(), err => obs.error(toBsArm64CustomError(err)));
         });
     }
 
@@ -509,6 +512,13 @@ export class BsArm64Service {
         } catch (error) {
             throw CustomError.fromError(error as Error, BSLaunchError.BS_ARM64_RESTORE_FAILED);
         }
+    }
+
+    /** Runs `change` once every install and uninstall started before it has ended. */
+    private oneAtATime<T>(change: () => Promise<T>): Promise<T> {
+        const result = this.changes.then(change, change);
+        this.changes = result.catch((): void => undefined);
+        return result;
     }
 
     private hasInstallRecord(versionPath: string): Promise<boolean> {

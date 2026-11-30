@@ -151,7 +151,7 @@ describe("native ARM64 runtime install / uninstall", () => {
     it("uninstalls an install that didn't finish", async () => {
         await install();
         rmSync(device.inInstance(".bs-arm64/installed"));
-        await uninstall();
+        await expect(uninstall()).resolves.toBeUndefined();
         expectUninstalled();
     });
 
