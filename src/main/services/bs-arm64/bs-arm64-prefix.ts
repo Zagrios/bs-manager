@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { compareCodeUnits } from "shared/helpers/string.helpers";
 import { BsArm64Error, BsArm64ErrorCode } from "./bs-arm64-error";
 import { HostAccess, localHostAccess } from "./host-access";
 import { CommandRunner, createPrefixCommand, protonBuild, protonUnixLibDir, wineCommand } from "./proton-build";
@@ -86,7 +87,7 @@ export async function waitPrefixIdle(pfx: string, options: WaitIdleOptions = {})
         programs = await host.prefixPrograms(pfx);
     }
     if (programs.size) {
-        const names = [...new Set(programs.values())].sort().join(", ") || "unknown";
+        const names = [...new Set(programs.values())].sort(compareCodeUnits).join(", ") || "unknown";
         throw new BsArm64Error(BsArm64ErrorCode.PREFIX_BUSY,
             `still running in ${pfx}: ${names}; close it (if nothing is open, restart the device) and try again`);
     }

@@ -1,3 +1,5 @@
+import { compareCodeUnits } from "shared/helpers/string.helpers";
+
 /**
  * Make Unity's UWP ARM64 UnityOpenXR.dll loadable in a desktop (Wine) process.
  * Port of bs-arm64's openxr_patch.py.
@@ -166,7 +168,8 @@ export function patchUnityOpenXr(dll: Buffer): Buffer {
             }
         }
     }
-    const done = [...patched].sort();
+    // In code unit order, like EXPECTED_PATCHES
+    const done = [...patched].sort(compareCodeUnits);
     if (done.join("\n") !== EXPECTED_PATCHES.join("\n")) {
         throw new Error(`unexpected import layout; patched only ${JSON.stringify(done)}`);
     }

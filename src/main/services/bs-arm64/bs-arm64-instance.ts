@@ -1,6 +1,7 @@
 import { Stats } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, rmdir, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { compareCodeUnits } from "shared/helpers/string.helpers";
 
 /**
  * A Beat Saber folder (a BSManager instance): its versions, and the record of what the native
@@ -188,7 +189,7 @@ export class BsArm64Instance {
      * uninstalling BSIPA removes them).
      */
     public async restoreAll(skipMissing: readonly string[]): Promise<void> {
-        const backups = (await listFiles(this.backupDir)).sort();
+        const backups = (await listFiles(this.backupDir)).sort(compareCodeUnits);
         for (const rel of backups) {
             if (skipMissing.includes(rel) && !(await exists(this.file(rel)))) { continue; }
             await mkdir(path.dirname(this.file(rel)), { recursive: true });
