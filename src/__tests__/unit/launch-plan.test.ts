@@ -1,5 +1,5 @@
 import path from "path";
-import { LaunchContext, LaunchPlan, LaunchRequest, planLaunch, planPrefixCommand, withLaunchToken } from "main/services/bs-launcher/launch-plan";
+import { LaunchContext, LaunchPlan, LaunchRequest, planLaunch, withLaunchToken } from "main/services/bs-launcher/launch-plan";
 import { ProtonConfig } from "main/services/bs-launcher/game-runtime";
 import { BSM_LAUNCH_TOKEN_ENV } from "main/helpers/os.helpers";
 import { LaunchOption } from "shared/models/bs-launch";
@@ -198,34 +198,3 @@ describe("planLaunch", () => {
     });
 });
 
-describe("planPrefixCommand", () => {
-    const IPA = path.join(GAME_FOLDER, "IPA.exe");
-    const PREFIX_ENV = {
-        STEAM_COMPAT_DATA_PATH: PROTON.compatDataPath,
-        STEAM_COMPAT_CLIENT_INSTALL_PATH: PROTON.steamPath,
-    };
-
-    it.each<{ name: string; machine: Machine; command: string; env: Record<string, string>; hostEnvKeys?: string[] }>([
-        {
-            name: "Windows",
-            machine: { platform: "win32" },
-            command: `"${IPA}" "${EXE}" -n`,
-            env: BASE_ENV,
-        },
-        {
-            name: "Linux",
-            machine: { platform: "linux" },
-            command: `"/proton/proton" runinprefix "${IPA}" "${EXE}" -n`,
-            env: { ...BASE_ENV, ...PREFIX_ENV },
-        },
-        {
-            name: "NixOS under Flatpak",
-            machine: { platform: "linux", flatpak: true, proton: { ...PROTON, nixOS: true } },
-            command: `steam-run "/proton/proton" runinprefix "${IPA}" "${EXE}" -n`,
-            env: { ...BASE_ENV, ...PREFIX_ENV },
-            hostEnvKeys: Object.keys(PREFIX_ENV),
-        },
-    ])("$name", async ({ machine, command, env, hostEnvKeys }) => {
-        await expect(planPrefixCommand(IPA, [`"${EXE}"`, "-n"], context(machine))).resolves.toEqual({ command, env, hostEnvKeys });
-    });
-});

@@ -289,9 +289,7 @@ export class SteamLauncherService implements StoreLauncherInterface{
 
             const plan = await planLaunch(
                 { store: "steam", launchOptions, gameFolder: bsFolderPath },
-                launchContext(this.ports, async () => this.ports.linux.getProtonConfig(
-                    await steam.getSteamPath(), { createCompatData: true }
-                ))
+                launchContext(this.ports, async () => this.ports.linux.getProtonConfig(await steam.getSteamPath()))
             );
 
             if (launchOptions.admin && !plan.elevated) {

@@ -20,8 +20,8 @@ describe("renderer BsModsManagerService.getModsGridStatus", () => {
     it("lets Linux users install mods before the game ever ran (no Wine prefix needed)", async () => {
         mockSendV2.mockReturnValue(of(true));
         await expect(BsModsManagerService.getInstance().getModsGridStatus()).resolves.toBe(ModsGridStatus.OK);
-        expect(mockSendV2).toHaveBeenCalledWith("bs-mods.beatmods-up");
-        expect(mockSendV2).not.toHaveBeenCalledWith("linux.get-wine-prefix-path");
+        // Only BeatMods is asked: nothing about the Wine prefix
+        expect(mockSendV2.mock.calls).toEqual([["bs-mods.beatmods-up"]]);
     });
 
     it("still reports BeatMods being down", async () => {

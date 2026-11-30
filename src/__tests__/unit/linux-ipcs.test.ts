@@ -15,7 +15,6 @@ jest.mock("main/services/linux.service", () => ({
         getInstance: () => ({
             setProtonFolder: mockSetProtonFolder,
             verifyProtonPath: mockVerifyProtonPath,
-            getWinePrefixPath: jest.fn(),
         }),
     },
 }));

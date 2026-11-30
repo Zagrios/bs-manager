@@ -12,17 +12,13 @@ export type ProtonConfig = {
 export interface GameRuntime {
     readonly supportsElevation: boolean;
     runCommand(exePath: string): string;
-    prefixCommand(exePath: string): string;
     gameEnv(launchMods: LaunchMod[], gameFolder: string): Record<string, string>;
-    prefixEnv(): Record<string, string>;
 }
 
 export const windowsNativeRuntime: GameRuntime = {
     supportsElevation: true,
     runCommand: exePath => `"${exePath}"`,
-    prefixCommand: exePath => `"${exePath}"`,
     gameEnv: () => ({}),
-    prefixEnv: () => ({}),
 };
 
 export function protonRuntime(config: ProtonConfig): GameRuntime {
@@ -37,8 +33,6 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
     return {
         supportsElevation: false,
         runCommand: exePath => `${proton} run "${exePath}"`,
-        prefixCommand: exePath => `${proton} runinprefix "${exePath}"`,
-        prefixEnv,
         gameEnv: (launchMods, gameFolder) => ({
             ...prefixEnv(),
             "WINEDLLOVERRIDES": "winhttp=n,b", // Required for mods to work
