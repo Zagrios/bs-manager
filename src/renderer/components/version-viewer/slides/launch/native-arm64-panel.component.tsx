@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { lastValueFrom, Observable } from "rxjs";
+import { lastValueFrom, Observable, Subscription } from "rxjs";
 import Tippy from "@tippyjs/react";
 import { BSVersion } from "shared/bs-version.interface";
 import { errorMessage } from "shared/helpers/error.helpers";
@@ -61,6 +61,8 @@ export function NativeArm64Panel({ version }: Readonly<Props>) {
     const [logLines, setLogLines] = useState<string[]>([]);
     const [showDetails, setShowDetails] = useState(false);
     const logRef = useRef<HTMLPreElement>(null);
+    // The running install or uninstall, of this version only
+    const runRef = useRef<Subscription>();
 
     const loadStatus = () => {
         lastValueFrom(arm64.getStatus(version))
@@ -69,6 +71,16 @@ export function NativeArm64Panel({ version }: Readonly<Props>) {
     };
 
     useEffect(loadStatus, [version]);
+
+    // Another version (or leaving the page): stop following this one's install, so its end doesn't
+    // show up in the other version's panel. The install itself goes on.
+    useEffect(() => () => {
+        runRef.current?.unsubscribe();
+        runRef.current = undefined;
+        setAction(undefined);
+        setPercent(undefined);
+        setLogLines([]);
+    }, [version]);
 
     useEffect(() => {
         logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
@@ -84,7 +96,8 @@ export function NativeArm64Panel({ version }: Readonly<Props>) {
         setLogLines([]);
         setPercent(undefined);
 
-        obs.subscribe({
+        runRef.current?.unsubscribe();
+        runRef.current = obs.subscribe({
             next: p => {
                 if (p.percent !== undefined) {
                     setPercent(p.percent);
