@@ -14,6 +14,7 @@ import {
     BsArm64Release,
     BsArm64ReleaseAsset,
     BsArm64ModsUnavailable,
+    BsArm64InstallStep,
     BsArm64Progress,
     BsArm64Status,
     BsArm64Unsupported,
@@ -29,7 +30,6 @@ import {
     BsArm64Error as BsArm64InstallError,
     BsArm64ErrorCode,
     BsArm64Instance,
-    FetchStep,
     getBsArm64Status,
     installBsArm64Runtime,
     legacyBsArm64CacheDir,
@@ -595,7 +595,8 @@ export class BsArm64Service {
     }
 
     /** Download progress of the Unity packages, as a percentage of the current download. */
-    private downloadProgress(progress: (p: BsArm64Progress) => void): (step: FetchStep, done: number, total: number) => void {
+    /** Reports a download's progress, once per percent: each report is an IPC message during a launch. */
+    private downloadProgress(progress: (p: BsArm64Progress) => void): (step: BsArm64InstallStep, done: number, total: number) => void {
         let last: string | undefined;
         return (step, done, total) => {
             if (!total) { return; }
@@ -731,9 +732,8 @@ export class BsArm64Service {
         const staging = path.join(this.cacheDir(), `${name}.${crypto.randomUUID()}.tmp`);
         try {
             this.log(progress, `Downloading ${url}`);
-            await lastValueFrom(this.request.downloadFile(url, tarball).pipe(
-                tap(p => p.total && progress({ step: "runtime-download", percent: Math.round((p.current / p.total) * 100) }))
-            )).catch(error => {
+            const onProgress = this.downloadProgress(progress);
+            await requestServiceDownloader(this.request)(url, tarball, (done, total) => onProgress("runtime-download", done, total)).catch(error => {
                 throw new CustomError(`Downloading ${url} failed: ${(error as Error)?.message ?? error}`,
                     BsArm64Error.INSTALLER_FAILED, BsArm64InstallerErrorCode.DOWNLOAD_FAILED);
             });
