@@ -5,6 +5,15 @@ import struct
 import sys
 from pathlib import Path
 
+PRIVATE_UCRT = 'ucrtbs64'
+PRIVATE_UCRT_DLL = f'{PRIVATE_UCRT}.dll'
+SHARED_UCRT = 'ucrtbase'
+SHARED_UCRT_DLL = f'{SHARED_UCRT}.dll'
+VCRUNTIME_DLL = 'vcruntime140.dll'
+RUNTIME_DLLS = (PRIVATE_UCRT_DLL, VCRUNTIME_DLL, 'msvcp140.dll')
+# vcruntime140 exports that must reach the private UCRT's exception handling
+PRIVATE_EH_SYMBOLS = ('_CxxThrowException', '__CxxFrameHandler3', '__DestructExceptionObject')
+
 
 class PE:
     def __init__(self, path):
@@ -60,23 +69,31 @@ class PE:
         return result
 
 
+def check_imports(name, pe):
+    imports = pe.imports()
+    if SHARED_UCRT_DLL in imports:
+        raise ValueError(f'{name}: imports the shared UCRT')
+    if SHARED_UCRT_DLL.encode() + b'\0' in pe.data.lower():
+        raise ValueError(f'{name}: contains a shared UCRT lookup name')
+    if name != PRIVATE_UCRT_DLL and PRIVATE_UCRT_DLL not in imports:
+        raise ValueError(f'{name}: missing private UCRT import')
+
+
+def check_forwarders(name, pe):
+    forwarders = pe.forwarders()
+    if any(value.lower().startswith(f'{SHARED_UCRT}.') for value in forwarders.values()):
+        raise ValueError(f'{name}: forwards to the shared UCRT')
+    if name == VCRUNTIME_DLL:
+        for symbol in PRIVATE_EH_SYMBOLS:
+            if forwarders.get(symbol) != f'{PRIVATE_UCRT}.{symbol}':
+                raise ValueError(f'{name}: {symbol} does not use the private exception handler')
+
+
 def verify(directory):
-    for name in ('ucrtbs64.dll', 'vcruntime140.dll', 'msvcp140.dll'):
+    for name in RUNTIME_DLLS:
         pe = PE(directory / name)
-        imports = pe.imports()
-        if 'ucrtbase.dll' in imports:
-            raise ValueError(f'{name}: imports the shared UCRT')
-        if b'ucrtbase.dll\0' in pe.data.lower():
-            raise ValueError(f'{name}: contains a shared UCRT lookup name')
-        if name != 'ucrtbs64.dll' and 'ucrtbs64.dll' not in imports:
-            raise ValueError(f'{name}: missing private UCRT import')
-        forwarders = pe.forwarders()
-        if any(value.lower().startswith('ucrtbase.') for value in forwarders.values()):
-            raise ValueError(f'{name}: forwards to the shared UCRT')
-        if name == 'vcruntime140.dll':
-            for symbol in ('_CxxThrowException', '__CxxFrameHandler3', '__DestructExceptionObject'):
-                if forwarders.get(symbol) != f'ucrtbs64.{symbol}':
-                    raise ValueError(f'{name}: {symbol} does not use the private exception handler')
+        check_imports(name, pe)
+        check_forwarders(name, pe)
         print(f'{name}: pure ARM64, application-local runtime verified')
 
 
