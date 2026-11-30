@@ -5,6 +5,7 @@ import { parseLaunchOptions } from "main/helpers/launchOptions.helper";
 import { BSM_LAUNCH_TOKEN_ENV } from "main/helpers/os.helpers";
 import { LaunchOption } from "shared/models/bs-launch";
 import { LaunchMods } from "shared/models/bs-launch/launch-option.interface";
+import type { NativeLaunchPlan } from "../bs-arm64";
 import { GameRuntime, GameRuntimeFacts, resolveGameRuntime, windowsNativeRuntime } from "./game-runtime";
 
 export type LaunchContext = GameRuntimeFacts & {
@@ -16,6 +17,8 @@ export type LaunchRequest = {
     store: "steam" | "oculus";
     launchOptions: LaunchOption;
     gameFolder: string;
+    // How to start this native ARM64 instance (Linux only): BsArm64Service.prepareLaunch's plan
+    bsArm64Launch?: NativeLaunchPlan;
 };
 
 export type LaunchPlan = {
@@ -89,7 +92,7 @@ export async function planLaunch(request: LaunchRequest, context: LaunchContext)
 
     const runtime: GameRuntime = store === "oculus"
         ? windowsNativeRuntime
-        : await resolveGameRuntime(context);
+        : await resolveGameRuntime(context, request.bsArm64Launch);
 
     const { env: userEnv, cmdlet, args: userArgs } = parseLaunchOptions(launchOptions.command, {
         commandReplacement: runtime.runCommand(exePath),

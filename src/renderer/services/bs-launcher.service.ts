@@ -15,6 +15,10 @@ import { VrRuntimeMismatchModal } from "renderer/components/modal/modal-types/vr
 import { LaunchMods } from "shared/models/bs-launch/launch-option.interface";
 import { VrRuntime, VR_RUNTIME_WARNING_DISMISS_KEY } from "shared/models/vr-runtime.model";
 import { safeLt } from "shared/helpers/semver.helpers";
+import { ProgressionInterface } from "shared/models/progress-bar";
+import { BsArm64InstallStep } from "shared/models/bs-arm64/bs-arm64.model";
+import { ProgressBarService } from "./progress-bar.service";
+import { I18nService } from "./i18n.service";
 
 export class BSLauncherService {
     private static instance: BSLauncherService;
@@ -24,6 +28,8 @@ export class BSLauncherService {
     private readonly config: ConfigurationService;
     private readonly theme: ThemeService;
     private readonly modals: ModalService;
+    private readonly progressBar: ProgressBarService;
+    private readonly i18n: I18nService;
     private launchInProgress = false;
 
     public readonly versionRunning$: BehaviorSubject<BSVersion> = new BehaviorSubject(null);
@@ -39,6 +45,8 @@ export class BSLauncherService {
         this.config = ConfigurationService.getInstance();
         this.theme = ThemeService.getInstance();
         this.modals = ModalService.getInstance();
+        this.progressBar = ProgressBarService.getInstance();
+        this.i18n = I18nService.getInstance();
     }
 
     public getLaunchOptions(version: BSVersion): LaunchOption {
@@ -52,8 +60,35 @@ export class BSLauncherService {
     private handleLaunchEvents(events$: Observable<BSLaunchEventData>): Observable<BSLaunchEventData>{
         const warningTypes: string[] = Object.values(BSLaunchWarning);
 
+        // Installing the native ARM64 build before a launch (Steam Frame) downloads a few hundred MB:
+        // show its progress, so the launch doesn't look stuck
+        let arm64Progress$: BehaviorSubject<ProgressionInterface> | undefined;
+        const hideArm64Progress = () => {
+            if (!arm64Progress$) { return; }
+            arm64Progress$.complete();
+            arm64Progress$ = undefined;
+            this.progressBar.hide();
+        };
+
         return events$.pipe(tap({
             next: event => {
+                if(event.type === BSLaunchEvent.BS_ARM64_PROGRESS){
+                    const { step, percent } = event.data as { step: BsArm64InstallStep; percent: number };
+                    const stepLabel = this.i18n.translate(`notifications.bs-launch.arm64-steps.${step}`);
+                    arm64Progress$?.next({
+                        progression: Math.max(1, percent),
+                        label: `${stepLabel} ${percent}%`,
+                    });
+                    return;
+                }
+                if(event.type === BSLaunchEvent.BS_ARM64_PREPARING && !this.progressBar.isVisible){
+                    // 0 shows the waiting animation until the first download reports progress
+                    arm64Progress$ = new BehaviorSubject<ProgressionInterface>({ progression: 0 });
+                    this.progressBar.show(arm64Progress$);
+                }
+                if(event.type === BSLaunchEvent.BS_LAUNCHING || event.type === BSLaunchWarning.BS_ARM64_FALLBACK){
+                    hideArm64Progress();
+                }
                 if(warningTypes.includes(event.type)){
                     this.notificationService.notifyWarning({title: `notifications.bs-launch.warnings.titles.${event.type}`, desc: `notifications.bs-launch.warnings.msg.${event.type}`, duration: sToMs(9)});
                     return;
@@ -62,6 +97,7 @@ export class BSLauncherService {
                 this.notificationService.notifySuccess({title: `notifications.bs-launch.success.titles.${event.type}`, desc: `notifications.bs-launch.success.msg.${event.type}`});
             },
             error: (err: CustomError) => {
+                hideArm64Progress();
                 if (err?.code?.startsWith("generic.")) {
                     this.notificationService.notifyError({
                         title: "notifications.bs-launch.errors.titles.UNKNOWN_ERROR",
@@ -73,7 +109,7 @@ export class BSLauncherService {
                     this.notificationService.notifyError({title: `notifications.bs-launch.errors.titles.${err.code}`, desc: `notifications.bs-launch.errors.msg.${err.code}`, duration: sToMs(9)})
                 }
             }
-        }))
+        }), finalize(hideArm64Progress))
     }
 
     private async doMustStartAsAdmin(): Promise<boolean> {

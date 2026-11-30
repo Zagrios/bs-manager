@@ -5,6 +5,7 @@ import { IS_FLATPAK } from "main/constants";
 import { InstallationLocationService } from "./installation-location.service";
 import { StaticConfigurationService } from "./static-configuration.service";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
+import { compareCodeUnits } from "shared/helpers/string.helpers";
 import { BSLaunchError } from "shared/models/bs-launch";
 import { BsmShellLog, bsmExec } from "main/helpers/os.helpers";
 import { buildLinuxDesktopEntry } from "main/helpers/launch-shortcut.helpers";
@@ -29,6 +30,7 @@ export class LinuxService {
         path.join("files", "lib", "wine", "x86_64-unix", "wine64"),
         path.join("files", "bin-arm64", "wine"),
     ];
+    private readonly ARM64_WINE_BINARY = path.join("files", "bin-arm64", "wine");
 
     private readonly installLocationService: InstallationLocationService;
     private readonly staticConfig: StaticConfigurationService;
@@ -43,7 +45,7 @@ export class LinuxService {
 
     // === Launching === //
 
-    private getCompatDataPath() {
+    public getCompatDataPath() {
         const sharedFolder = this.installLocationService.sharedContentPath();
         return path.resolve(sharedFolder, "compatdata");
     }
@@ -69,6 +71,19 @@ export class LinuxService {
         }
 
         return { protonPath, compatDataPath, steamPath, nixOS };
+    }
+
+    public getProtonFolder(): string | undefined {
+        return this.staticConfig.has("proton-folder") ? this.staticConfig.get("proton-folder") : undefined;
+    }
+
+    // Build of a Proton (default: the selected one) from its "version" file ("<timestamp> proton-11.0-2c-arm64")
+    public getProtonBuild(folder: string | undefined = this.getProtonFolder()): string | undefined {
+        const versionFile = folder && path.join(folder, "version");
+        if (!versionFile || !fs.existsSync(versionFile)) {
+            return undefined;
+        }
+        return fs.readFileSync(versionFile, "utf8").trim().split(/\s+/)[1];
     }
 
     private async getProtonPath(): Promise<string> {
@@ -128,6 +143,21 @@ export class LinuxService {
         return false;
     }
 
+    /** ARM64 Proton installs (with files/bin-arm64/wine) in the steamapps/common of the given Steam libraries. */
+    public async findArm64ProtonFolders(libraries: string[]): Promise<{ folder: string; build?: string }[]> {
+        // Libraries in the given order, folders in each sorted
+        const found = await Promise.all([...new Set(libraries)].map(async library => {
+            const common = path.join(library, "steamapps", "common");
+            const names: string[] = await fs.readdir(common).catch((): string[] => []);
+            names.sort(compareCodeUnits);
+            return names
+                .map(name => path.join(common, name))
+                .filter(folder => this.isExecutableFile(path.join(folder, this.PROTON_BINARY_PREFIX)) && this.isExecutableFile(path.join(folder, this.ARM64_WINE_BINARY)))
+                .map(folder => ({ folder, build: this.getProtonBuild(folder) }));
+        }));
+        return found.flat();
+    }
+
     private isExecutableFile(filePath: string): boolean {
         try {
             if (!fs.pathExistsSync(filePath) || !fs.statSync(filePath).isFile()) {
@@ -161,6 +191,11 @@ export class LinuxService {
 
         this.winePath = winePath;
         return winePath;
+    }
+
+    // ARM64 Proton (e.g. "Proton 11.0 (ARM64)")
+    public isArm64Wine(): boolean {
+        return this.getWinePath().endsWith(this.ARM64_WINE_BINARY);
     }
 
     // Should be different from winePath, this is the "WINEPREFIX" env var
