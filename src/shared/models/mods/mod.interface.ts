@@ -45,6 +45,14 @@ export interface BbmModVersion {
     fileSize?: number;
     createdAt?: Date;
     updatedAt?: Date;
+    /**
+     * Set for plugins that are installed but not published on BeatMods.
+     * They are discovered by parsing the BSIPA manifest embedded in the DLL,
+     * and are listed (and uninstallable) as local mods in the UI.
+     */
+    isLocal?: boolean;
+    /** Display name of a local plugin, taken from its BSIPA manifest. */
+    localName?: string;
 }
 
 export interface BbmContentHash {

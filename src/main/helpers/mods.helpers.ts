@@ -1,5 +1,7 @@
 import { readFile } from "fs-extra";
-import { ModMetadata } from "shared/models/mods/mod.interface";
+import path from "path";
+import crypto from "crypto";
+import { BbmModVersion, BbmPlatform, BbmStatus, ModMetadata } from "shared/models/mods/mod.interface";
 
 // NOTE: getMetadata is slow since its using a search string and object parsing.
 // Ways to optimize:
@@ -53,4 +55,48 @@ export async function parseMetadata(filepath: string): Promise<ModMetadata | nul
     // const end = start + length;
 
     return JSON.parse(data.toString(undefined, start, end)) as ModMetadata;
+}
+
+/**
+ * Build a synthetic {@link BbmModVersion} for a plugin that is installed but not published on BeatMods
+ * (a "local" mod). Returns null when the file has no BSIPA manifest embedded.
+ *
+ * @param versionPath Root folder of the Beat Saber version (used to compute the relative file paths
+ *                    so the mod can be uninstalled like any other mod).
+ * @param filePath Absolute path of the plugin DLL/EXE.
+ * @param hash Hash of the file, already computed by the caller.
+ */
+export async function getLocalModVersion(versionPath: string, filePath: string, hash: string): Promise<BbmModVersion | null> {
+    const metadata = await parseMetadata(filePath).catch(() => null);
+
+    if (!metadata?.name) {
+        return null;
+    }
+
+    const relativePath = path.relative(versionPath, filePath).split(path.sep).join("/");
+    const modId = -Math.abs(parseInt(crypto.createHash("md5").update(metadata.id ?? metadata.name).digest("hex").slice(0, 8), 16)) || -1;
+    const author = metadata.author ?? "Unknown";
+
+    return {
+        id: modId,
+        modId,
+        author: {
+            id: modId,
+            username: author,
+            githubId: null,
+            sponsorUrl: null,
+            displayName: author,
+            bio: "",
+        },
+        modVersion: metadata.version ?? "0.0.0",
+        platform: BbmPlatform.UniversalPC,
+        zipHash: "",
+        status: BbmStatus.Unverified,
+        dependencies: [],
+        contentHashes: [{ path: relativePath, hash }],
+        supportedGameVersions: [],
+        downloadCount: 0,
+        isLocal: true,
+        localName: metadata.name,
+    };
 }
