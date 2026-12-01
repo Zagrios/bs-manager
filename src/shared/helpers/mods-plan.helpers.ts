@@ -42,9 +42,10 @@ function fullModFromInstalledVersion(availableMods: BbmFullMod[], installedMod: 
     // Mod is installed but not in the available (verified) list.
     // Construct a minimal BbmMod so it still appears in the UI.
     const dllHash = installedMod.contentHashes?.find(hash => hash.path.endsWith(".dll"));
-    const name = dllHash
-        ? dllHash.path.replace(/^.*[\\/]/, "").replace(/\.dll$/, "")
-        : `Unknown mod (${installedMod.modId})`;
+    const name = installedMod.localName
+        ?? (dllHash
+            ? dllHash.path.replace(/^.*[\\/]/, "").replace(/\.dll$/, "")
+            : `Unknown mod (${installedMod.modId})`);
 
     return {
         mod: {
