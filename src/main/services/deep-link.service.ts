@@ -1,7 +1,107 @@
 import { app } from "electron";
 import path from "path";
+import os from "os";
+import fs from "fs-extra";
 import { URL } from "url";
 import log from "electron-log";
+import { IS_FLATPAK } from "../constants";
+
+// Installed Linux desktop filename (package.json "desktopName" + ".desktop", see electron-builder.config.js).
+// Electron derives the name passed to xdg-settings from package.json "name" ("bs-manager", without ".desktop"),
+// which makes app.setAsDefaultProtocolClient/isDefaultProtocolClient fail on Linux, so the XDG mimeapps.list
+// standard is used directly instead.
+const LINUX_DESKTOP_FILE_NAME = "bs-manager.desktop";
+const LINUX_DESKTOP_FILE_ID = LINUX_DESKTOP_FILE_NAME;
+const MIME_APPS_LIST_FILE = "mimeapps.list";
+const DEFAULT_APPLICATIONS_SECTION = "[Default Applications]";
+const SCHEME_HANDLER_PREFIX = "x-scheme-handler/";
+const LINUX_PROTOCOLS = ["bsmanager", "beatsaver", "bsplaylist", "modelsaber", "web+bsmap"];
+
+export function getMimeAppsListPath(): string {
+    const configHome = process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config");
+    return path.join(configHome, MIME_APPS_LIST_FILE);
+}
+
+function schemeHandlerKey(protocol: string): string {
+    return `${SCHEME_HANDLER_PREFIX}${protocol}`;
+}
+
+function getApplicationsDirectories(): string[] {
+    const dataHome = process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), ".local", "share");
+    const dataDirectories = process.env.XDG_DATA_DIRS?.trim() || "/usr/local/share:/usr/share";
+    return [dataHome, ...dataDirectories.split(":").filter(Boolean)].map(directory => path.join(directory, "applications"));
+}
+
+function isSectionHeader(line: string): boolean {
+    return line.startsWith("[") && line.endsWith("]");
+}
+
+export function setDefaultSchemeHandler(content: string, protocol: string, desktopFile: string): string {
+    const key = schemeHandlerKey(protocol);
+    const lines = content.length ? content.split("\n") : [];
+    let sectionHeaderIndex = -1;
+    let keyIndex = -1;
+    let currentSection = "";
+
+    lines.forEach((line, index) => {
+        const trimmed = line.trim();
+        if (isSectionHeader(trimmed)) {
+            currentSection = trimmed;
+            if (currentSection === DEFAULT_APPLICATIONS_SECTION) { sectionHeaderIndex = index; }
+            return;
+        }
+        if (currentSection === DEFAULT_APPLICATIONS_SECTION && trimmed.startsWith(`${key}=`)) { keyIndex = index; }
+    });
+
+    const newLine = `${key}=${desktopFile};`;
+
+    if (keyIndex >= 0) {
+        lines[keyIndex] = newLine;
+        return lines.join("\n");
+    }
+
+    if (sectionHeaderIndex >= 0) {
+        lines.splice(sectionHeaderIndex + 1, 0, newLine);
+        return lines.join("\n");
+    }
+
+    const base = content.length ? `${content.replace(/\n*$/, "")}\n` : "";
+    return `${base}${DEFAULT_APPLICATIONS_SECTION}\n${newLine}\n`;
+}
+
+export function removeDefaultSchemeHandler(content: string, protocol: string): string {
+    const key = schemeHandlerKey(protocol);
+    let currentSection = "";
+
+    return content
+        .split("\n")
+        .filter(line => {
+            const trimmed = line.trim();
+            if (isSectionHeader(trimmed)) {
+                currentSection = trimmed;
+                return true;
+            }
+            return !(currentSection === DEFAULT_APPLICATIONS_SECTION && trimmed.startsWith(`${key}=`));
+        })
+        .join("\n");
+}
+
+export function isDefaultSchemeHandler(content: string, protocol: string, desktopFile: string): boolean {
+    const key = schemeHandlerKey(protocol);
+    let currentSection = "";
+
+    for (const line of content.split("\n")) {
+        const trimmed = line.trim();
+        if (isSectionHeader(trimmed)) {
+            currentSection = trimmed;
+            continue;
+        }
+        if (currentSection !== DEFAULT_APPLICATIONS_SECTION || !trimmed.startsWith(`${key}=`)) { continue; }
+        return trimmed.slice(key.length + 1).split(";")[0]?.trim() === desktopFile;
+    }
+
+    return false;
+}
 
 export class DeepLinkService {
     // See docs : https://www.electronjs.org/docs/latest/tutorial/launch-app-from-url-in-another-app#main-process-mainjs
@@ -19,7 +119,90 @@ export class DeepLinkService {
 
     private constructor() {}
 
+    // On Linux (except Flatpak, which stays sandboxed and keeps the Electron behavior), Electron cannot
+    // register protocol handlers because it passes the desktopName without the ".desktop" suffix to
+    // xdg-settings, so the XDG mimeapps.list standard is used directly instead.
+    private get useXdgProtocolRegistration(): boolean {
+        return process.platform === "linux" && !IS_FLATPAK;
+    }
+
+    private readMimeAppsList(): string {
+        const mimeAppsListPath = getMimeAppsListPath();
+        return fs.existsSync(mimeAppsListPath) ? fs.readFileSync(mimeAppsListPath, "utf8") : "";
+    }
+
+    private writeMimeAppsList(content: string): void {
+        const mimeAppsListPath = getMimeAppsListPath();
+        fs.ensureDirSync(path.dirname(mimeAppsListPath));
+        fs.writeFileSync(mimeAppsListPath, content);
+    }
+
+    private ensureLinuxDesktopEntry(): void {
+        const applicationsDirectories = getApplicationsDirectories();
+        if (applicationsDirectories.some(directory => fs.existsSync(path.join(directory, LINUX_DESKTOP_FILE_ID)))) {
+            return;
+        }
+
+        const userApplicationsDirectory = applicationsDirectories[0];
+        const desktopEntryPath = path.join(userApplicationsDirectory, LINUX_DESKTOP_FILE_ID);
+        const executable = app.getPath("exe").replace(/[\\"]/g, "\\$&");
+        const mimeTypes = LINUX_PROTOCOLS.map(protocol => schemeHandlerKey(protocol)).join(";");
+        const desktopEntry = [
+            "[Desktop Entry]",
+            "Name=BSManager",
+            `Exec=\"${executable}\" %U`,
+            "Terminal=false",
+            "Type=Application",
+            "StartupWMClass=bs-manager",
+            `MimeType=${mimeTypes};`,
+            "",
+        ].join("\n");
+
+        fs.ensureDirSync(userApplicationsDirectory);
+        fs.writeFileSync(desktopEntryPath, desktopEntry);
+    }
+
+    private registerLinuxDeepLink(protocol: string): boolean {
+        try {
+            this.ensureLinuxDesktopEntry();
+            this.writeMimeAppsList(setDefaultSchemeHandler(this.readMimeAppsList(), protocol, LINUX_DESKTOP_FILE_NAME));
+            return this.isLinuxDeepLinkRegistered(protocol);
+        } catch (e) {
+            log.error("Failed to register protocol handler", protocol, e);
+            return false;
+        }
+    }
+
+    private unRegisterLinuxDeepLink(protocol: string): boolean {
+        try {
+            const mimeAppsListPath = getMimeAppsListPath();
+            if (fs.existsSync(mimeAppsListPath)) {
+                this.writeMimeAppsList(removeDefaultSchemeHandler(this.readMimeAppsList(), protocol));
+            }
+            return !this.isLinuxDeepLinkRegistered(protocol);
+        } catch (e) {
+            log.error("Failed to unregister protocol handler", protocol, e);
+            return false;
+        }
+    }
+
+    private isLinuxDeepLinkRegistered(protocol: string): boolean {
+        try {
+            if (!getApplicationsDirectories().some(directory => fs.existsSync(path.join(directory, LINUX_DESKTOP_FILE_ID)))) {
+                return false;
+            }
+            return isDefaultSchemeHandler(this.readMimeAppsList(), protocol, LINUX_DESKTOP_FILE_NAME);
+        } catch (e) {
+            log.error("Failed to check protocol handler", protocol, e);
+            return false;
+        }
+    }
+
     public registerDeepLink(protocol: string): boolean {
+        if (this.useXdgProtocolRegistration) {
+            return this.registerLinuxDeepLink(protocol);
+        }
+
         if (process.defaultApp && process.argv.length >= 2) {
             return app.setAsDefaultProtocolClient(protocol, process.execPath, [path.resolve(process.argv[1])]);
         }
@@ -28,6 +211,10 @@ export class DeepLinkService {
     }
 
     public unRegisterDeepLink(protocol: string): boolean {
+        if (this.useXdgProtocolRegistration) {
+            return this.unRegisterLinuxDeepLink(protocol);
+        }
+
         if (process.defaultApp && process.argv.length >= 2) {
             return app.removeAsDefaultProtocolClient(protocol, process.execPath, [path.resolve(process.argv[1])]);
         }
@@ -36,6 +223,10 @@ export class DeepLinkService {
     }
 
     public isDeepLinkRegistered(protocol: string): boolean {
+        if (this.useXdgProtocolRegistration) {
+            return this.isLinuxDeepLinkRegistered(protocol);
+        }
+
         if (process.defaultApp && process.argv.length >= 2) {
             return app.isDefaultProtocolClient(protocol, process.execPath, [path.resolve(process.argv[1])]);
         }
