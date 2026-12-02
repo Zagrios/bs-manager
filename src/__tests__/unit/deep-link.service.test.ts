@@ -4,8 +4,10 @@ import {
     DeepLinkService,
     getMimeAppsListPath,
     isDefaultSchemeHandler,
+    isSchemeHandlerAssociationRemoved,
     removeDefaultSchemeHandler,
     setDefaultSchemeHandler,
+    updateSchemeHandlerAssociation,
 } from "main/services/deep-link.service";
 
 jest.mock("electron", () => ({
@@ -41,6 +43,7 @@ const fsMock = fs as unknown as {
 };
 
 const appMock = app as unknown as {
+    getPath: jest.Mock;
     setAsDefaultProtocolClient: jest.Mock;
     removeAsDefaultProtocolClient: jest.Mock;
     isDefaultProtocolClient: jest.Mock;
@@ -106,6 +109,30 @@ describe("mimeapps.list scheme handler helpers", () => {
         expect(result).toContain("[Added Associations]");
         expect(isDefaultSchemeHandler(result, "beatsaver", DESKTOP_FILE)).toBe(false);
     });
+
+    it("only removes the default entry when BSManager is first", () => {
+        const content = `[Default Applications]\nx-scheme-handler/beatsaver=other.desktop;${DESKTOP_FILE};\n`;
+        expect(removeDefaultSchemeHandler(content, "beatsaver")).toBe(content);
+    });
+
+    it("removes BSManager from a removed-association list without dropping other apps", () => {
+        const content = `[Removed Associations]\nx-scheme-handler/beatsaver=first.desktop;${DESKTOP_FILE};last.desktop;\n`;
+        const result = updateSchemeHandlerAssociation(content, "[Removed Associations]", "beatsaver", DESKTOP_FILE, false);
+
+        expect(result).toBe("[Removed Associations]\nx-scheme-handler/beatsaver=first.desktop;last.desktop;\n");
+        expect(isSchemeHandlerAssociationRemoved(result, "beatsaver", DESKTOP_FILE)).toBe(false);
+        expect(isSchemeHandlerAssociationRemoved(result, "beatsaver", "last.desktop")).toBe(true);
+    });
+
+    it("adds BSManager to a removed-association list and drops the key when emptied", () => {
+        const content = "[Removed Associations]\nx-scheme-handler/beatsaver=other.desktop;\n";
+        const withBoth = updateSchemeHandlerAssociation(content, "[Removed Associations]", "beatsaver", DESKTOP_FILE, true);
+        expect(withBoth).toContain(`x-scheme-handler/beatsaver=other.desktop;${DESKTOP_FILE};`);
+
+        const onlyBsManager = `[Removed Associations]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};\n`;
+        expect(updateSchemeHandlerAssociation(onlyBsManager, "[Removed Associations]", "beatsaver", DESKTOP_FILE, false))
+            .toBe("[Removed Associations]\n");
+    });
 });
 
 describe("DeepLinkService", () => {
@@ -119,6 +146,7 @@ describe("DeepLinkService", () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        appMock.getPath.mockReturnValue("/tmp/bs-manager-test");
         process.env.XDG_CONFIG_HOME = "/tmp/bs-manager-test-config";
         process.env.XDG_DATA_HOME = "/tmp/bs-manager-test-data";
         process.env.XDG_DATA_DIRS = "/usr/local/share:/usr/share";
@@ -171,6 +199,17 @@ describe("DeepLinkService", () => {
             );
         });
 
+        it("removes BSManager from Removed Associations when enabling", () => {
+            const mimeAppsPath = "/tmp/bs-manager-test-config/mimeapps.list";
+            fileStore["/tmp/bs-manager-test-data/applications/bs-manager.desktop"] = "[Desktop Entry]";
+            fileStore[mimeAppsPath] = `[Removed Associations]\nx-scheme-handler/beatsaver=other.desktop;${DESKTOP_FILE};\n`;
+
+            expect(getService().registerDeepLink("beatsaver")).toBe(true);
+            expect(fileStore[mimeAppsPath]).toContain(`[Default Applications]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};`);
+            expect(fileStore[mimeAppsPath]).toContain("x-scheme-handler/beatsaver=other.desktop;");
+            expect(fileStore[mimeAppsPath]).not.toContain(`other.desktop;${DESKTOP_FILE};`);
+        });
+
         it("reports registered state from mimeapps.list", () => {
             const mimeAppsPath = "/tmp/bs-manager-test-config/mimeapps.list";
             fileStore["/tmp/bs-manager-test-data/applications/bs-manager.desktop"] = "[Desktop Entry]";
@@ -180,6 +219,9 @@ describe("DeepLinkService", () => {
 
             fileStore[mimeAppsPath] = "[Default Applications]\nx-scheme-handler/beatsaver=other.desktop\n";
             expect(getService().isDeepLinkRegistered("beatsaver")).toBe(false);
+
+            fileStore[mimeAppsPath] = `[Default Applications]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};\n[Removed Associations]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};\n`;
+            expect(getService().isDeepLinkRegistered("beatsaver")).toBe(false);
         });
 
         it("unregisters the protocol by removing its mimeapps.list entry", () => {
@@ -188,18 +230,42 @@ describe("DeepLinkService", () => {
             fileStore[mimeAppsPath] = `[Default Applications]\nx-scheme-handler/beatsaver=${DESKTOP_FILE}\nx-scheme-handler/bsmanager=${DESKTOP_FILE}\n`;
             expect(getService().unRegisterDeepLink("beatsaver")).toBe(true);
             expect(appMock.removeAsDefaultProtocolClient).not.toHaveBeenCalled();
-            expect(fileStore[mimeAppsPath]).not.toContain("x-scheme-handler/beatsaver");
+            expect(isDefaultSchemeHandler(fileStore[mimeAppsPath], "beatsaver", DESKTOP_FILE)).toBe(false);
             expect(fileStore[mimeAppsPath]).toContain(`x-scheme-handler/bsmanager=${DESKTOP_FILE}`);
+            expect(fileStore[mimeAppsPath]).toContain(`[Removed Associations]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};`);
         });
 
-        it("unregister succeeds when no mimeapps.list exists", () => {
+        it("adds a Removed Associations entry when no mimeapps.list exists", () => {
             expect(getService().unRegisterDeepLink("beatsaver")).toBe(true);
-            expect(fsMock.writeFileSync).not.toHaveBeenCalled();
+            expect(fsMock.writeFileSync).toHaveBeenCalledWith(
+                "/tmp/bs-manager-test-config/mimeapps.list",
+                `[Removed Associations]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};\n`,
+            );
+        });
+
+        it("leaves another app's default in place when disabling", () => {
+            const mimeAppsPath = "/tmp/bs-manager-test-config/mimeapps.list";
+            fileStore["/tmp/bs-manager-test-data/applications/bs-manager.desktop"] = "[Desktop Entry]";
+            fileStore[mimeAppsPath] = `[Default Applications]\nx-scheme-handler/beatsaver=other.desktop;\n`;
+
+            expect(getService().unRegisterDeepLink("beatsaver")).toBe(true);
+            expect(fileStore[mimeAppsPath]).toContain("x-scheme-handler/beatsaver=other.desktop;");
+            expect(fileStore[mimeAppsPath]).toContain(`[Removed Associations]\nx-scheme-handler/beatsaver=${DESKTOP_FILE};`);
         });
 
         it("returns false when registration fails", () => {
             fsMock.writeFileSync.mockImplementation(() => { throw new Error("EACCES"); });
             expect(getService().registerDeepLink("beatsaver")).toBe(false);
+        });
+
+        it("escapes desktop entry quotes, dollar signs, and backticks in executable paths", () => {
+            appMock.getPath.mockReturnValue('/tmp/a$`"\\b');
+
+            expect(getService().registerDeepLink("beatsaver")).toBe(true);
+            expect(fsMock.writeFileSync).toHaveBeenCalledWith(
+                "/tmp/bs-manager-test-data/applications/bs-manager.desktop",
+                expect.stringContaining('Exec="/tmp/a\\$\\`\\"\\\\b" %U'),
+            );
         });
     });
 

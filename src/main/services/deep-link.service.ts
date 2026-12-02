@@ -26,6 +26,10 @@ function schemeHandlerKey(protocol: string): string {
     return `${SCHEME_HANDLER_PREFIX}${protocol}`;
 }
 
+function getSchemeHandlerApplications(line: string, key: string): string[] {
+    return line.slice(key.length + 1).split(";").map(application => application.trim()).filter(Boolean);
+}
+
 function getApplicationsDirectories(): string[] {
     const dataHome = process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), ".local", "share");
     const dataDirectories = process.env.XDG_DATA_DIRS?.trim() || "/usr/local/share:/usr/share";
@@ -81,9 +85,73 @@ export function removeDefaultSchemeHandler(content: string, protocol: string): s
                 currentSection = trimmed;
                 return true;
             }
-            return !(currentSection === DEFAULT_APPLICATIONS_SECTION && trimmed.startsWith(`${key}=`));
+            if (currentSection !== DEFAULT_APPLICATIONS_SECTION || !trimmed.startsWith(`${key}=`)) { return true; }
+            return getSchemeHandlerApplications(trimmed, key)[0] !== LINUX_DESKTOP_FILE_NAME;
         })
         .join("\n");
+}
+
+export function updateSchemeHandlerAssociation(
+    content: string,
+    section: string,
+    protocol: string,
+    desktopFile: string,
+    add: boolean,
+): string {
+    const key = schemeHandlerKey(protocol);
+    const lines = content.length ? content.split("\n") : [];
+    let sectionHeaderIndex = -1;
+    let keyIndex = -1;
+    let currentSection = "";
+
+    lines.forEach((line, index) => {
+        const trimmed = line.trim();
+        if (isSectionHeader(trimmed)) {
+            currentSection = trimmed;
+            if (currentSection === section) { sectionHeaderIndex = index; }
+            return;
+        }
+        if (currentSection === section && trimmed.startsWith(`${key}=`)) { keyIndex = index; }
+    });
+
+    if (keyIndex >= 0) {
+        const applications = getSchemeHandlerApplications(lines[keyIndex].trim(), key);
+        const updatedApplications = add
+            ? Array.from(new Set([...applications, desktopFile]))
+            : applications.filter(application => application !== desktopFile);
+        if (updatedApplications.length === 0) {
+            lines.splice(keyIndex, 1);
+        } else {
+            lines[keyIndex] = `${key}=${updatedApplications.join(";")};`;
+        }
+        return lines.join("\n");
+    }
+
+    if (!add) { return content; }
+    const association = `${key}=${desktopFile};`;
+    if (sectionHeaderIndex >= 0) {
+        lines.splice(sectionHeaderIndex + 1, 0, association);
+        return lines.join("\n");
+    }
+
+    const base = content.length ? `${content.replace(/\n*$/, "")}\n` : "";
+    return `${base}${section}\n${association}\n`;
+}
+
+export function isSchemeHandlerAssociationRemoved(content: string, protocol: string, desktopFile: string): boolean {
+    const key = schemeHandlerKey(protocol);
+    let currentSection = "";
+
+    return content.split("\n").some(line => {
+        const trimmed = line.trim();
+        if (isSectionHeader(trimmed)) {
+            currentSection = trimmed;
+            return false;
+        }
+        return currentSection === "[Removed Associations]"
+            && trimmed.startsWith(`${key}=`)
+            && getSchemeHandlerApplications(trimmed, key).includes(desktopFile);
+    });
 }
 
 export function isDefaultSchemeHandler(content: string, protocol: string, desktopFile: string): boolean {
@@ -145,7 +213,7 @@ export class DeepLinkService {
 
         const userApplicationsDirectory = applicationsDirectories[0];
         const desktopEntryPath = path.join(userApplicationsDirectory, LINUX_DESKTOP_FILE_ID);
-        const executable = app.getPath("exe").replace(/[\\"]/g, "\\$&");
+        const executable = app.getPath("exe").replace(/[\\"$`]/g, "\\$&");
         const mimeTypes = LINUX_PROTOCOLS.map(protocol => schemeHandlerKey(protocol)).join(";");
         const desktopEntry = [
             "[Desktop Entry]",
@@ -165,7 +233,15 @@ export class DeepLinkService {
     private registerLinuxDeepLink(protocol: string): boolean {
         try {
             this.ensureLinuxDesktopEntry();
-            this.writeMimeAppsList(setDefaultSchemeHandler(this.readMimeAppsList(), protocol, LINUX_DESKTOP_FILE_NAME));
+            const content = this.readMimeAppsList();
+            const unmasked = updateSchemeHandlerAssociation(
+                content,
+                "[Removed Associations]",
+                protocol,
+                LINUX_DESKTOP_FILE_NAME,
+                false,
+            );
+            this.writeMimeAppsList(setDefaultSchemeHandler(unmasked, protocol, LINUX_DESKTOP_FILE_NAME));
             return this.isLinuxDeepLinkRegistered(protocol);
         } catch (e) {
             log.error("Failed to register protocol handler", protocol, e);
@@ -175,10 +251,16 @@ export class DeepLinkService {
 
     private unRegisterLinuxDeepLink(protocol: string): boolean {
         try {
-            const mimeAppsListPath = getMimeAppsListPath();
-            if (fs.existsSync(mimeAppsListPath)) {
-                this.writeMimeAppsList(removeDefaultSchemeHandler(this.readMimeAppsList(), protocol));
-            }
+            const content = this.readMimeAppsList();
+            const withoutDefault = removeDefaultSchemeHandler(content, protocol);
+            const removed = updateSchemeHandlerAssociation(
+                withoutDefault,
+                "[Removed Associations]",
+                protocol,
+                LINUX_DESKTOP_FILE_NAME,
+                true,
+            );
+            this.writeMimeAppsList(removed);
             return !this.isLinuxDeepLinkRegistered(protocol);
         } catch (e) {
             log.error("Failed to unregister protocol handler", protocol, e);
@@ -191,7 +273,9 @@ export class DeepLinkService {
             if (!getApplicationsDirectories().some(directory => fs.existsSync(path.join(directory, LINUX_DESKTOP_FILE_ID)))) {
                 return false;
             }
-            return isDefaultSchemeHandler(this.readMimeAppsList(), protocol, LINUX_DESKTOP_FILE_NAME);
+            const content = this.readMimeAppsList();
+            return isDefaultSchemeHandler(content, protocol, LINUX_DESKTOP_FILE_NAME)
+                && !isSchemeHandlerAssociationRemoved(content, protocol, LINUX_DESKTOP_FILE_NAME);
         } catch (e) {
             log.error("Failed to check protocol handler", protocol, e);
             return false;
