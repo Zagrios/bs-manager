@@ -1,6 +1,6 @@
 import { app } from "electron";
 import path from "path";
-import os from "os";
+import os from "node:os";
 import fs from "fs-extra";
 import { URL } from "url";
 import log from "electron-log";
@@ -69,7 +69,7 @@ export function setDefaultSchemeHandler(content: string, protocol: string, deskt
         return lines.join("\n");
     }
 
-    const base = content.length ? `${content.replace(/\n*$/, "")}\n` : "";
+    const base = content.length ? `${trimTrailingNewlines(content)}\n` : "";
     return `${base}${DEFAULT_APPLICATIONS_SECTION}\n${newLine}\n`;
 }
 
@@ -134,8 +134,14 @@ export function updateSchemeHandlerAssociation(
         return lines.join("\n");
     }
 
-    const base = content.length ? `${content.replace(/\n*$/, "")}\n` : "";
+    const base = content.length ? `${trimTrailingNewlines(content)}\n` : "";
     return `${base}${section}\n${association}\n`;
+}
+
+function trimTrailingNewlines(content: string): string {
+    let end = content.length;
+    while (end > 0 && content[end - 1] === "\n") { end--; }
+    return content.slice(0, end);
 }
 
 export function isSchemeHandlerAssociationRemoved(content: string, protocol: string, desktopFile: string): boolean {
@@ -213,12 +219,12 @@ export class DeepLinkService {
 
         const userApplicationsDirectory = applicationsDirectories[0];
         const desktopEntryPath = path.join(userApplicationsDirectory, LINUX_DESKTOP_FILE_ID);
-        const executable = app.getPath("exe").replace(/[\\"$`]/g, "\\$&");
+        const executable = app.getPath("exe").replace(/[\\"$`]/g, String.raw`\$&`);
         const mimeTypes = LINUX_PROTOCOLS.map(protocol => schemeHandlerKey(protocol)).join(";");
         const desktopEntry = [
             "[Desktop Entry]",
             "Name=BSManager",
-            `Exec=\"${executable}\" %U`,
+            `Exec="${executable}" %U`,
             "Terminal=false",
             "Type=Application",
             "StartupWMClass=bs-manager",
