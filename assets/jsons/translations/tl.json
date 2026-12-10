@@ -144,7 +144,6 @@
                 "no-internet": "Walang internet",
                 "mods-not-available": "Walang mod na available pa para sa bersyon na ito ng Beat Saber",
                 "status": {
-                    "no-wineprefix": "Hindi mahanap ang WINEPREFIX path ng BSManager. Pakilunsad muna ang Beat Saber sa BSManager.",
                     "beatmods-down": "Hindi ma-access ang Beatmods sa ngayon. Pakisubukang muli mamaya. Kung magpapatuloy ang problema, ipaalam sa amin sa {links}.",
                     "unknown": "May naganap na hindi kilalang error ¯\\_(ツ)_/¯"
                 },
@@ -629,7 +628,10 @@
                     "warning": "Isa o higit pang mga mod ang hindi na-install.",
                     "errors": {
                         "no-mods": "Walang mod na i-install.",
-                        "cannot-install-bsipa": "Hindi na-install ang BSIPA 😨"
+                        "cannot-install-bsipa": "Hindi na-install ang BSIPA 😨",
+                        "bsipa-not-a-unity-game": "This version's game files are incomplete, so BSIPA can't be installed. Try reinstalling the version.",
+                        "bsipa-missing-package": "The BSIPA download is incomplete. Please try again.",
+                        "bsipa-unknown-package-layout": "This BSIPA version is laid out differently from the ones BSManager knows how to install. Please update BSManager."
                     }
                 }
             },
@@ -639,7 +641,8 @@
                 },
                 "msg": {
                     "errors": {
-                        "no-mods": "Walang mod na naka-install 😑"
+                        "no-mods": "Walang mod na naka-install 😑",
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },
@@ -651,7 +654,7 @@
                     "success": "Lahat ng mod ay na-uninstall na.",
                     "errors": {
                         "no-mods": "Walang mod na naka-install sa bersyong ito 😑",
-                        "no-wineprefix": "Hindi mahanap ang WINEPREFIX path ng BSManager. Pakilunsad muna ang Beat Saber sa BSManager."
+                        "cannot-revert-bsipa": "BSIPA couldn't be uninstalled completely. Close Beat Saber, then try again."
                     }
                 }
             },

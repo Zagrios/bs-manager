@@ -283,7 +283,7 @@ describe("SteamLauncherService launch events and plan", () => {
         const { done } = launch(service, steamVersion({ command: "gamemoderun %command%", admin: true }));
         await completeUntracked(wrapper, done);
 
-        expect(ports.linux.getProtonConfig).toHaveBeenCalledWith("C:/Steam", { createCompatData: true });
+        expect(ports.linux.getProtonConfig).toHaveBeenCalledWith("C:/Steam");
         expect(ports.spawnElevation).not.toHaveBeenCalled();
         expect(log.warn).toHaveBeenCalledWith("Launching as admin is not supported on Linux! Starting the game as a normal user.");
         const { plan, cwd } = plannedLaunch(ports);

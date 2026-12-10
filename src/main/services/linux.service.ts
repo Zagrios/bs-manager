@@ -8,7 +8,6 @@ import { CustomError } from "shared/models/exceptions/custom-error.class";
 import { BSLaunchError } from "shared/models/bs-launch";
 import { BsmShellLog, bsmExec } from "main/helpers/os.helpers";
 import { buildLinuxDesktopEntry } from "main/helpers/launch-shortcut.helpers";
-import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
 import { ProtonConfig } from "./bs-launcher/game-runtime";
 
 export class LinuxService {
@@ -48,12 +47,9 @@ export class LinuxService {
         return path.resolve(sharedFolder, "compatdata");
     }
 
-    public async getProtonConfig(
-        steamPath: string,
-        options: { createCompatData: boolean }
-    ): Promise<ProtonConfig> {
+    public async getProtonConfig(steamPath: string): Promise<ProtonConfig> {
         const compatDataPath = this.getCompatDataPath();
-        if (options.createCompatData && !fs.existsSync(compatDataPath)) {
+        if (!fs.existsSync(compatDataPath)) {
             // If the user never ran Beat Saber through steam before
             // using bsmanager, it won't exist, and proton will fail
             // to launch the game.
@@ -63,10 +59,6 @@ export class LinuxService {
 
         const protonPath = await this.getProtonPath();
         const nixOS = await this.isNixOS();
-
-        if (!options.createCompatData && !fs.existsSync(compatDataPath)) {
-            throw new CustomError("Could not find BSManager WINEPREFIX path", ModsGridStatus.NO_WINEPREFIX);
-        }
 
         return { protonPath, compatDataPath, steamPath, nixOS };
     }
@@ -161,14 +153,6 @@ export class LinuxService {
 
         this.winePath = winePath;
         return winePath;
-    }
-
-    // Should be different from winePath, this is the "WINEPREFIX" env var
-    //   that points to the wine windows files directory
-    public getWinePrefixPath(): string {
-        const compatDataPath = this.getCompatDataPath();
-        return fs.existsSync(compatDataPath)
-            ? path.join(compatDataPath, "pfx") : "";
     }
 
     // === NixOS Specific === //

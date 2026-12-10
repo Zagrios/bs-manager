@@ -71,7 +71,7 @@ describe("LinuxService", () => {
     });
 
     it("resolves the Proton facts used to launch the game", async () => {
-        await expect(buildService().getProtonConfig(steamPath, { createCompatData: true })).resolves.toEqual({
+        await expect(buildService().getProtonConfig(steamPath)).resolves.toEqual({
             protonPath,
             compatDataPath,
             steamPath,
@@ -85,32 +85,24 @@ describe("LinuxService", () => {
         const service = buildService();
         (service as any).nixOS = undefined;
 
-        await expect(service.getProtonConfig(steamPath, { createCompatData: true }))
+        await expect(service.getProtonConfig(steamPath))
             .resolves.toMatchObject({ nixOS: true });
     });
 
     it("creates a missing compat data folder before launching the game", async () => {
         (fs.existsSync as jest.Mock).mockReturnValue(false);
 
-        await buildService().getProtonConfig(steamPath, { createCompatData: true });
+        await buildService().getProtonConfig(steamPath);
 
         expect(fs.ensureDir).toHaveBeenCalledWith(compatDataPath);
     });
 
-    it("requires an existing prefix for commands run inside it", async () => {
-        (fs.existsSync as jest.Mock).mockReturnValue(false);
-
-        await expect(buildService().getProtonConfig(steamPath, { createCompatData: false }))
-            .rejects.toMatchObject({ code: "no-wineprefix" });
-        expect(fs.ensureDir).not.toHaveBeenCalled();
-    });
-
-    it("reports a missing Proton folder before a missing prefix", async () => {
+    it("reports a missing Proton folder", async () => {
         (fs.existsSync as jest.Mock).mockReturnValue(false);
         const service = buildService();
         (service as any).staticConfig.has.mockReturnValue(false);
 
-        await expect(service.getProtonConfig(steamPath, { createCompatData: false }))
+        await expect(service.getProtonConfig(steamPath))
             .rejects.toMatchObject({ code: BSLaunchError.PROTON_NOT_SET });
     });
 
