@@ -73,6 +73,9 @@ export interface StaticConfigKeyValues {
     // Linux Specific static configs
     "proton-folder": string;
     "versions": BSVersion[];
+    // BSManager turned off Adaptive SFX and Screen Distortion (FRAME_PERFORMANCE_SETTINGS launch mod)
+    // and puts them back to the game's defaults when the launch mod is turned off
+    "bs-arm64-frame-settings-applied": boolean;
 };
 
 export type StaticConfigKeys = keyof StaticConfigKeyValues;

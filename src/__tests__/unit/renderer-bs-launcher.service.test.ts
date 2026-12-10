@@ -1,4 +1,4 @@
-import { BehaviorSubject, lastValueFrom, of } from "rxjs";
+import { BehaviorSubject, lastValueFrom, Observable, of } from "rxjs";
 import { BSLauncherService } from "renderer/services/bs-launcher.service";
 import { LaunchOption } from "shared/models/bs-launch";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
@@ -16,6 +16,8 @@ jest.mock("renderer/services/modale.service", () => ({
 jest.mock("renderer/components/modal/modal-types/enable-oculus-sideloaded-apps", () => ({ EnableOculusSideloadedApps: jest.fn() }));
 jest.mock("renderer/components/modal/modal-types/need-launch-admin-modal.component", () => ({ NeedLaunchAdminModal: jest.fn() }));
 jest.mock("renderer/components/modal/modal-types/vr-runtime-mismatch-modal.component", () => ({ VrRuntimeMismatchModal: jest.fn() }));
+jest.mock("renderer/services/progress-bar.service", () => ({ ProgressBarService: { getInstance: jest.fn() } }));
+jest.mock("renderer/services/i18n.service", () => ({ I18nService: { getInstance: jest.fn() } }));
 
 function buildLaunchOptions(launchMods: LaunchMod[] = []): LaunchOption {
     return {
@@ -236,5 +238,68 @@ describe("renderer BSLauncherService OpenXR checks", () => {
         await new Promise(resolve => { setTimeout(resolve, 0); });
 
         expect(sendV2.mock.calls.filter(([channel]) => channel === "bs-launch.launch")).toHaveLength(0);
+    });
+});
+
+describe("renderer BSLauncherService native ARM64 install progress", () => {
+    beforeAll(() => {
+        Object.defineProperty(global, "window", { configurable: true, value: { electron: { platform: "linux" } } });
+    });
+
+    it("shows the install's progress in the progress bar instead of as notifications, until the game starts", async () => {
+        const { service, sendV2, config } = buildService();
+        config.get.mockImplementation(key => key === "dont-remind-vr-runtime");
+        sendV2.mockImplementation((channel: string) => {
+            if (channel === "bs-launch.need-start-as-admin") {
+                return of(false) as never;
+            }
+            if (channel === "bs-launch.launch") {
+                return of(
+                    { type: "BS_ARM64_PREPARING" },
+                    { type: "BS_ARM64_PROGRESS", data: { step: "runtime-download", percent: 100 } },
+                    { type: "BS_ARM64_PROGRESS", data: { step: "unity-download", percent: 42 } },
+                    { type: "BS_LAUNCHING" },
+                ) as never;
+            }
+            throw new Error(`Unexpected IPC channel: ${channel}`);
+        });
+        const labels: { progression: number; label?: string }[] = [];
+        const progressBar = {
+            isVisible: false,
+            show: jest.fn((progress$: Observable<{ progression: number; label?: string }>) => { progress$.subscribe(p => labels.push(p)); }),
+            hide: jest.fn(),
+        };
+        Object.assign(service as never, { progressBar, i18n: { translate: (key: string) => `[${key}]` } });
+        const notifications = (service as unknown as { notificationService: { notifySuccess: jest.Mock } }).notificationService;
+
+        await lastValueFrom(service.launch(buildLaunchOptions()), { defaultValue: undefined });
+
+        expect(progressBar.show).toHaveBeenCalledTimes(1);
+        expect(labels).toEqual([
+            { progression: 0 },
+            { progression: 100, label: "[notifications.bs-launch.arm64-steps.runtime-download] 100%" },
+            { progression: 42, label: "[notifications.bs-launch.arm64-steps.unity-download] 42%" },
+        ]);
+        expect(progressBar.hide).toHaveBeenCalled();
+        // Progress events don't become notifications
+        expect(notifications.notifySuccess.mock.calls.map(([n]) => n.title)).toEqual([
+            "notifications.bs-launch.success.titles.BS_ARM64_PREPARING",
+            "notifications.bs-launch.success.titles.BS_LAUNCHING",
+        ]);
+    });
+
+    it("leaves the progress bar alone when another operation is using it", async () => {
+        const { service, sendV2, config } = buildService();
+        config.get.mockImplementation(key => key === "dont-remind-vr-runtime");
+        sendV2.mockImplementation((channel: string) => (channel === "bs-launch.need-start-as-admin"
+            ? of(false)
+            : of({ type: "BS_ARM64_PREPARING" }, { type: "BS_ARM64_PROGRESS", data: { step: "unity-extract", percent: 10 } })) as never);
+        const progressBar = { isVisible: true, show: jest.fn(), hide: jest.fn() };
+        Object.assign(service as never, { progressBar, i18n: { translate: (key: string) => key } });
+
+        await lastValueFrom(service.launch(buildLaunchOptions()), { defaultValue: undefined });
+
+        expect(progressBar.show).not.toHaveBeenCalled();
+        expect(progressBar.hide).not.toHaveBeenCalled();
     });
 });

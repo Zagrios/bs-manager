@@ -1,0 +1,111 @@
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index dda81cdd8..bbd5c6a60 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -5667,6 +5667,9 @@ namespace dxvk {
+       if (colorTarget.view != nullptr) {
+         colorFormats[i] = colorTarget.view->info().format;
+ 
++        if (ops.colorOps[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
++          keepLoadedMultisampleTarget(*colorTarget.view->image());
++
+         colorInfo.imageView = colorTarget.view->handle();
+         colorInfo.imageLayout = colorTarget.view->getLayout();
+         colorInfo.loadOp = ops.colorOps[i].loadOp;
+@@ -5714,6 +5717,9 @@ namespace dxvk {
+ 
+     if (depthTarget.view) {
+       depthStencilFormat = depthTarget.view->info().format;
++
++      if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_LOAD)
++        keepLoadedMultisampleTarget(*depthTarget.view->image());
+       depthStencilAspects = depthTarget.view->info().aspects;
+       depthStencilWritable = vk::getWritableAspectsForLayout(depthTarget.view->info().layout);
+ 
+@@ -5848,17 +5854,33 @@ namespace dxvk {
+     auto& rendering = m_state.om.renderingInfo.rendering;
+     bool resolved = false;
+ 
++    // Targets that a later pass loaded again keep their contents (see keepLoadedMultisampleTarget)
++    auto discard = [this] (const DxvkImage& image) {
++      auto entry = m_msaaDiscards.find(image.handle());
++
++      if (entry != m_msaaDiscards.end() && entry->second == MsaaDiscard::Keep)
++        return false;
++
++      m_msaaDiscards[image.handle()] = MsaaDiscard::Discarded;
++      return true;
++    };
++
+     for (uint32_t i = 0; i < rendering.colorAttachmentCount; i++) {
+       auto& color = m_state.om.renderingInfo.color[i];
++      const auto& target = m_state.om.framebufferInfo.getColorTarget(i);
+ 
+-      if (color.imageView && color.resolveMode != VK_RESOLVE_MODE_NONE) {
+-        color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++      if (color.imageView && color.resolveMode != VK_RESOLVE_MODE_NONE && target.view) {
+         resolved = true;
++
++        if (discard(*target.view->image()))
++          color.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+       }
+     }
+ 
+-    // The depth buffer of a resolved pass is only used within that pass
+-    if (resolved) {
++    // The depth buffer of a resolved pass is usually only used within that pass
++    const auto& depthTarget = m_state.om.framebufferInfo.getDepthTarget();
++
++    if (resolved && depthTarget.view && discard(*depthTarget.view->image())) {
+       if (rendering.pDepthAttachment)
+         m_state.om.renderingInfo.depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+       if (rendering.pStencilAttachment)
+@@ -5867,6 +5889,24 @@ namespace dxvk {
+   }
+ 
+ 
++  // A pass that loads a multisampled target we discarded would read stale memory. With Screen
++  // Distortion on, Unity keeps drawing on the scene after resolving it for the effect. Store that
++  // target from now on; at most one frame shows stale contents.
++  void DxvkContext::keepLoadedMultisampleTarget(const DxvkImage& image) {
++    if (image.info().sampleCount == VK_SAMPLE_COUNT_1_BIT)
++      return;
++
++    auto entry = m_msaaDiscards.find(image.handle());
++
++    if (entry == m_msaaDiscards.end() || entry->second != MsaaDiscard::Discarded)
++      return;
++
++    entry->second = MsaaDiscard::Keep;
++    Logger::info(str::format("MSAA: ", image.info().extent.width, "x", image.info().extent.height,
++      " target loaded after its store was discarded, storing it from now on"));
++  }
++
++
+   void DxvkContext::renderPassUnbindFramebuffer() {
+     if (m_flags.test(DxvkContextFlag::GpRenderPassSecondaryCmd)) {
+       m_flags.clr(DxvkContextFlag::GpRenderPassSecondaryCmd);
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index 4429bfbdd..9f5c0773e 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <unordered_map>
++
+ #include "dxvk_barrier.h"
+ #include "dxvk_bind_mask.h"
+ #include "dxvk_cmdlist.h"
+@@ -1672,6 +1674,11 @@ namespace dxvk {
+ 
+     void discardResolvedMultisampleTargets();
+     
++    void keepLoadedMultisampleTarget(const DxvkImage& image);
++
++    enum class MsaaDiscard : uint8_t { Discarded, Keep };
++    std::unordered_map<VkImage, MsaaDiscard> m_msaaDiscards;
++
+     void resetRenderPassOps(
+       const DxvkRenderTargets&    renderTargets,
+             DxvkRenderPassOps&    renderPassOps);

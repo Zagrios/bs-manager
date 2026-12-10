@@ -1,6 +1,7 @@
 import path from "path";
 import { BS_APP_ID } from "main/constants";
 import { LaunchMod, LaunchMods } from "shared/models/bs-launch/launch-option.interface";
+import type { NativeLaunchPlan } from "../bs-arm64";
 
 export type ProtonConfig = {
     protonPath: string;
@@ -25,6 +26,17 @@ export const windowsNativeRuntime: GameRuntime = {
     prefixEnv: () => ({}),
 };
 
+// What the user picked in BSManager's launch mods
+function launchModsEnv(launchMods: LaunchMod[], gameFolder: string): Record<string, string> {
+    return {
+        ...(launchMods.includes(LaunchMods.PROTON_LOGS) ? {
+            PROTON_LOG: "1",
+            PROTON_LOG_DIR: path.join(gameFolder, "Logs"),
+        } : {}),
+        ...(launchMods.includes(LaunchMods.PARALLEL_VIEWS) ? { OXR_PARALLEL_VIEWS: "1" } : {}),
+    };
+}
+
 export function protonRuntime(config: ProtonConfig): GameRuntime {
     const proton = config.nixOS
         ? `steam-run "${config.protonPath}"`
@@ -48,12 +60,34 @@ export function protonRuntime(config: ProtonConfig): GameRuntime {
             "SteamEnv": "1",
             // Fix reflections in Monado
             "OXR_NO_TEXTURE_SOURCE_ALPHA": "1",
-            ...(launchMods.includes(LaunchMods.PROTON_LOGS) ? {
-                PROTON_LOG: "1",
-                PROTON_LOG_DIR: path.join(gameFolder, "Logs"),
-            } : {}),
-            ...(launchMods.includes(LaunchMods.PARALLEL_VIEWS) ? { OXR_PARALLEL_VIEWS: "1" } : {}),
+            ...launchModsEnv(launchMods, gameFolder),
         }),
+    };
+}
+
+// Arguments bash passes on as they are
+const PLAIN_SHELL_WORD = /^[\w@%+=:,./-]+$/;
+
+/** One argument for the bash command line the launch runs; quoted like BSManager's other paths. */
+export function shellQuote(arg: string): string {
+    if (PLAIN_SHELL_WORD.test(arg)) { return arg; }
+    const escaped = arg.replace(/["\\$`]/g, String.raw`\$&`);
+    return `"${escaped}"`;
+}
+
+/**
+ * A native ARM64 instance (externals/bs-arm64): started as its launch plan (planNativeLaunch) says,
+ * Steam's reaper running `proton run "<instance>/Beat Saber.exe"`, with the environment the ARM64
+ * build needs (Proton and Steam variables, the prefix runtime, foveated rendering) and what the
+ * user picked in BSManager's launch mods. A user's %command% wraps all of it. It runs in the
+ * foreground, so the game is tracked as usual.
+ */
+export function bsArm64Runtime(config: ProtonConfig, plan: NativeLaunchPlan): GameRuntime {
+    return {
+        ...protonRuntime(config),
+        // NixOS runs Proton through steam-run, as for the x64 build
+        runCommand: () => [...(config.nixOS ? ["steam-run"] : []), ...plan.wrapper, ...plan.command].map(shellQuote).join(" "),
+        gameEnv: (launchMods, gameFolder) => ({ ...plan.env, ...launchModsEnv(launchMods, gameFolder) }),
     };
 }
 
@@ -62,12 +96,16 @@ export type GameRuntimeFacts = {
     getProtonConfig?: () => Promise<ProtonConfig>;
 };
 
-export async function resolveGameRuntime({ platform, getProtonConfig }: GameRuntimeFacts): Promise<GameRuntime> {
+export async function resolveGameRuntime(
+    { platform, getProtonConfig }: GameRuntimeFacts,
+    bsArm64Launch?: NativeLaunchPlan
+): Promise<GameRuntime> {
     if (platform !== "linux") {
         return windowsNativeRuntime;
     }
     if (!getProtonConfig) {
         throw new Error("A Proton configuration is required to run Beat Saber on Linux");
     }
-    return protonRuntime(await getProtonConfig());
+    const config = await getProtonConfig();
+    return bsArm64Launch ? bsArm64Runtime(config, bsArm64Launch) : protonRuntime(config);
 }
