@@ -1057,5 +1057,14 @@
 		"ReleaseImg": "https://clan.fastly.steamstatic.com/images/32055887/30c7a3b38e12e93ed6c2d2f96dd65789d232b060.png",
 		"ReleaseDate": "1794492171",
 		"year": "2026"
+	},
+	{
+		"BSVersion": "1.47.0",
+		"BSManifest": "3468794264916059705",
+		"OculusBinaryId": "28751501067856299",
+		"ReleaseURL": "https://steamcommunity.com/games/620980/announcements/detail/701035571277987905",
+		"ReleaseImg": "https://clan.fastly.steamstatic.com/images/32055887/cddde1e31979d47aa5ab580be4a96619251388e1.png",
+		"ReleaseDate": "1796825201",
+		"year": "2026"
 	}
 ]
