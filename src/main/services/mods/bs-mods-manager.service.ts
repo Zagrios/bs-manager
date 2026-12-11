@@ -19,6 +19,7 @@ import crypto from "crypto";
 import { BsmZipExtractor } from "main/models/bsm-zip-extractor.class";
 import { BsmShellLog, bsmSpawn } from "main/helpers/os.helpers";
 import { BbmFullMod, BbmModVersion, ExternalMod } from "../../../shared/models/mods/mod.interface";
+import { getLocalModVersion } from "../../helpers/mods.helpers";
 import { SteamService } from "../steam.service";
 import { planPrefixCommand, PrefixCommandPlan } from "../bs-launcher/launch-plan";
 import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
@@ -85,6 +86,15 @@ export class BsModsManagerService {
             const mod = await this.getModFromHash(hash);
 
             if (!mod) {
+                // The file is not part of BeatMods: it may be a local (user made / modified) plugin.
+                // Only plugins are listed as local mods, libraries are skipped to avoid noise.
+                if ((ext === ".dll" || ext === ".exe") && (modsDir === ModsInstallFolder.PLUGINS || modsDir === ModsInstallFolder.PLUGINS_PENDING)) {
+                    const localMod = await getLocalModVersion(bsPath, filePath, hash);
+                    if (localMod) {
+                        log.info("Found local mod", localMod.localName, `(${localMod.modVersion})`, "at", filePath);
+                        return localMod;
+                    }
+                }
                 return undefined;
             }
 
