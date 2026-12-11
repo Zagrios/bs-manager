@@ -28,8 +28,11 @@ function steamProcessRule(platform: NodeJS.Platform, arch: string): SteamProcess
         };
     }
     if (platform === "linux") {
+        // Steam's runtime helper was renamed from "steam-runtime-launcher-service"
+        // to "x86_64-linux-gnu-srt-launcher-service" once the client itself started
+        // running inside the Steam Linux Runtime. Match the part both names share.
         return {
-            query: { commandLine: "steam-runtime-launcher-service" },
+            query: { commandLine: "launcher-service --alongside-steam" },
             pick: processes => processes[0],
             requiresActiveUser: false,
         };
