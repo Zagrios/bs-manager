@@ -1,11 +1,17 @@
 import fs from "fs-extra";
 import path from "path";
-import { LinuxService } from "main/services/linux.service";
+import { LinuxService, getMountFsType, isNonPosixFilesystem } from "main/services/linux.service";
 import { BSLaunchError } from "shared/models/bs-launch";
 import { bsmExec } from "main/helpers/os.helpers";
 
 jest.mock("electron", () => ({
-    app: { getPath: (name: string) => name === "exe" ? "/opt/BS Manager/bsmanager" : "" },
+    app: {
+        getPath: (name: string) => {
+            if (name === "exe") return "/opt/BS Manager/bsmanager";
+            if (name === "userData") return "/home/user/.config/BSManager";
+            return "";
+        },
+    },
 }));
 
 jest.mock("electron-log", () => ({
@@ -33,6 +39,8 @@ jest.mock("fs-extra", () => ({
         existsSync: jest.fn(() => true),
         ensureDir: jest.fn(),
         pathExistsSync: jest.fn(() => true),
+        readFileSync: jest.fn(() => ""),
+        realpathSync: jest.fn((targetPath: string) => targetPath),
         statSync: jest.fn(() => ({ isFile: () => true })),
         writeFile: jest.fn(),
     },
@@ -65,6 +73,8 @@ describe("LinuxService", () => {
         (fs.existsSync as jest.Mock).mockReturnValue(true);
         (fs.accessSync as jest.Mock).mockImplementation(() => undefined);
         (fs.pathExistsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue("");
+        (fs.realpathSync as unknown as jest.Mock).mockImplementation((targetPath: string) => targetPath);
         (fs.statSync as jest.Mock).mockReturnValue({ isFile: () => true });
         (fs.writeFile as jest.Mock).mockResolvedValue(undefined);
         (bsmExec as jest.Mock).mockRejectedValue(new Error("not nixos"));
@@ -197,5 +207,84 @@ describe("LinuxService", () => {
         (fs.pathExistsSync as jest.Mock).mockReturnValue(false);
 
         expect(buildService().verifyProtonPath("/proton-candidate")).toBe(false);
+    });
+
+    it("falls back to a native Linux compatdata path when SharedContent is on a non-POSIX filesystem", async () => {
+        const prevXdgDataHome = process.env.XDG_DATA_HOME;
+        process.env.XDG_DATA_HOME = "/home/user/.local/share";
+
+        try {
+            (fs.readFileSync as jest.Mock).mockReturnValue([
+                "/dev/nvme0n1p3 / btrfs rw,relatime 0 0",
+                "/dev/nvme0n1p2 /shared-content ntfs3 rw,uid=1000,gid=1000 0 0",
+            ].join("\n"));
+
+            const service = buildService();
+            const expectedFallback = path.resolve("/home/user/.local/share", "BSManager", "compatdata");
+
+            await expect(service.getProtonConfig(steamPath, { createCompatData: true })).resolves.toEqual({
+                protonPath,
+                compatDataPath: expectedFallback,
+                steamPath,
+                nixOS: false,
+            });
+            expect(service.getWinePrefixPath()).toBe(path.join(expectedFallback, "pfx"));
+        } finally {
+            if (prevXdgDataHome === undefined) {
+                delete process.env.XDG_DATA_HOME;
+            } else {
+                process.env.XDG_DATA_HOME = prevXdgDataHome;
+            }
+        }
+    });
+
+    it("keeps SharedContent/compatdata when a POSIX bind mount is mounted over an NTFS parent", async () => {
+        (fs.readFileSync as jest.Mock).mockReturnValue([
+            "/dev/nvme0n1p3 / btrfs rw,relatime 0 0",
+            "/dev/nvme0n1p2 /shared-content ntfs3 rw,uid=1000,gid=1000 0 0",
+            `/dev/nvme0n1p3 ${compatDataPath} btrfs rw,relatime 0 0`,
+        ].join("\n"));
+
+        await expect(buildService().getProtonConfig(steamPath, { createCompatData: true })).resolves.toMatchObject({
+            compatDataPath,
+        });
+    });
+
+    it("keeps SharedContent/compatdata when it symlinks to a POSIX filesystem", async () => {
+        (fs.realpathSync as unknown as jest.Mock).mockImplementation((targetPath: string) =>
+            targetPath === compatDataPath ? "/home/user/.local/share/bs-manager/compatdata" : targetPath
+        );
+        (fs.readFileSync as jest.Mock).mockReturnValue([
+            "/dev/nvme0n1p3 / btrfs rw,relatime 0 0",
+            "/dev/nvme0n1p2 /shared-content ntfs3 rw,uid=1000,gid=1000 0 0",
+        ].join("\n"));
+
+        await expect(buildService().getProtonConfig(steamPath, { createCompatData: true })).resolves.toMatchObject({
+            compatDataPath,
+        });
+    });
+});
+
+describe("Linux filesystem mount detection", () => {
+    it("matches the longest mount point and unescapes octal-encoded spaces", () => {
+        const mounts = [
+            "/dev/sda1 / ext4 rw 0 0",
+            "/dev/sdb1 /media/Game\\040Disk ntfs3 rw 0 0",
+            "/dev/sdc1 /media/Game\\040Disk/BSManager/SharedContent/compatdata btrfs rw 0 0",
+        ].join("\n");
+
+        expect(getMountFsType("/media/Game Disk/BSManager/SharedContent", mounts)).toBe("ntfs3");
+        expect(getMountFsType("/media/Game Disk/BSManager/SharedContent/compatdata", mounts)).toBe("btrfs");
+        expect(getMountFsType("/home/user/.local/share/BSManager", mounts)).toBe("ext4");
+    });
+
+    it("identifies common non-POSIX filesystems", () => {
+        expect(isNonPosixFilesystem("ntfs3")).toBe(true);
+        expect(isNonPosixFilesystem("fuseblk")).toBe(true);
+        expect(isNonPosixFilesystem("exfat")).toBe(true);
+        expect(isNonPosixFilesystem("vfat")).toBe(true);
+        expect(isNonPosixFilesystem("ext4")).toBe(false);
+        expect(isNonPosixFilesystem("btrfs")).toBe(false);
+        expect(isNonPosixFilesystem(undefined)).toBe(false);
     });
 });
