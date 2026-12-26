@@ -1,7 +1,8 @@
+import { app } from "electron";
 import fs from "fs-extra";
 import log from "electron-log";
 import path from "path";
-import { IS_FLATPAK } from "main/constants";
+import { APP_NAME, IS_FLATPAK } from "main/constants";
 import { InstallationLocationService } from "./installation-location.service";
 import { StaticConfigurationService } from "./static-configuration.service";
 import { CustomError } from "shared/models/exceptions/custom-error.class";
@@ -10,6 +11,58 @@ import { BsmShellLog, bsmExec } from "main/helpers/os.helpers";
 import { buildLinuxDesktopEntry } from "main/helpers/launch-shortcut.helpers";
 import { ModsGridStatus } from "shared/models/mods/mod-ipc.model";
 import { ProtonConfig } from "./bs-launcher/game-runtime";
+
+const NON_POSIX_FILESYSTEMS = new Set([
+    "ntfs",
+    "ntfs3",
+    "fuseblk",
+    "vfat",
+    "exfat",
+    "msdos",
+    "cifs",
+    "smb3",
+]);
+
+function unescapeMountPath(mountPath: string): string {
+    return mountPath.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+        String.fromCharCode(parseInt(octal, 8))
+    );
+}
+
+export function getMountFsType(targetPath: string, mountsContent: string): string | undefined {
+    const normalizedTarget = path.resolve(targetPath);
+    let bestMountPoint = "";
+    let bestFsType: string | undefined;
+
+    for (const line of mountsContent.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) {
+            continue;
+        }
+
+        const fields = trimmed.split(/\s+/);
+        if (fields.length < 3) {
+            continue;
+        }
+
+        const mountPoint = path.resolve(unescapeMountPath(fields[1]));
+        const fsType = fields[2].toLowerCase();
+        const matches = mountPoint === "/"
+            ? normalizedTarget.startsWith("/")
+            : normalizedTarget === mountPoint || normalizedTarget.startsWith(`${mountPoint}/`);
+
+        if (matches && mountPoint.length >= bestMountPoint.length) {
+            bestMountPoint = mountPoint;
+            bestFsType = fsType;
+        }
+    }
+
+    return bestFsType;
+}
+
+export function isNonPosixFilesystem(fsType: string | undefined): boolean {
+    return fsType !== undefined && NON_POSIX_FILESYSTEMS.has(fsType.toLowerCase());
+}
 
 export class LinuxService {
     private static instance: LinuxService;
@@ -35,6 +88,7 @@ export class LinuxService {
 
     private nixOS: boolean | undefined;
     private winePath = "";
+    private loggedCompatDataFallback: string | undefined;
 
     private constructor() {
         this.installLocationService = InstallationLocationService.getInstance();
@@ -43,9 +97,62 @@ export class LinuxService {
 
     // === Launching === //
 
+    private resolvePathForMountLookup(targetPath: string): string {
+        const resolved = path.resolve(targetPath);
+        try {
+            if (typeof fs.realpathSync === "function") {
+                if (fs.existsSync(resolved)) {
+                    return fs.realpathSync(resolved);
+                }
+                const parent = path.dirname(resolved);
+                if (fs.existsSync(parent)) {
+                    return path.join(fs.realpathSync(parent), path.basename(resolved));
+                }
+            }
+        } catch {
+            // Fall back to the lexical path if realpath fails
+        }
+        return resolved;
+    }
+
+    private getFilesystemType(targetPath: string): string | undefined {
+        try {
+            if (typeof fs.readFileSync !== "function") {
+                return undefined;
+            }
+            const mountsContent = fs.readFileSync("/proc/mounts", "utf8");
+            return getMountFsType(this.resolvePathForMountLookup(targetPath), mountsContent);
+        } catch {
+            return undefined;
+        }
+    }
+
+    private getFallbackCompatDataPath(): string {
+        const dataHome = process.env.XDG_DATA_HOME
+            || (process.env.HOME ? path.join(process.env.HOME, ".local", "share") : undefined);
+        if (dataHome) {
+            return path.resolve(dataHome, APP_NAME, "compatdata");
+        }
+        return path.resolve(app.getPath("userData"), "compatdata");
+    }
+
     private getCompatDataPath() {
         const sharedFolder = this.installLocationService.sharedContentPath();
-        return path.resolve(sharedFolder, "compatdata");
+        const defaultCompatDataPath = path.resolve(sharedFolder, "compatdata");
+        const fsType = this.getFilesystemType(defaultCompatDataPath);
+
+        if (isNonPosixFilesystem(fsType)) {
+            const fallbackPath = this.getFallbackCompatDataPath();
+            if (this.loggedCompatDataFallback !== fallbackPath) {
+                log.info(
+                    `Detected '${fsType}' filesystem for '${defaultCompatDataPath}'; using native Linux compatdata path '${fallbackPath}' instead`
+                );
+                this.loggedCompatDataFallback = fallbackPath;
+            }
+            return fallbackPath;
+        }
+
+        return defaultCompatDataPath;
     }
 
     public async getProtonConfig(
